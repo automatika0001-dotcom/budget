@@ -183,11 +183,6 @@
     $$('.view').forEach((v) => (v.hidden = v.id !== 'view-' + ui.tab));
     $$('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
     Object.values(ui.charts).forEach((c) => c.destroy()); ui.charts = {};
-    // catch-up colours first, so charts drawn below pick them up
-    if (window.CatchupFX) {
-      const m = modeOn();
-      if (m) { if (window.CatchupFX.setTheme) window.CatchupFX.setTheme(m === 'buffer' ? 'lava' : 'water'); window.CatchupFX.setFill(catchProgress()); window.CatchupFX.start(); } else window.CatchupFX.stop();
-    }
     ({ today: renderToday, calendar: renderCalendar, money: renderMoney, stats: renderStats, goal: renderGoal })[ui.tab]();
   }
 
@@ -286,7 +281,6 @@
   const bufCfg = () => state.settings.buffer || (state.settings.buffer = { on: false, start: '', days: 14, min: 0, debt: 0 });
   // The only mode you switch on is the buffer: catch-up runs by itself (see autoPlan).
   const modeOn = () => (bufCfg().on ? 'buffer' : null);
-  const modeCfg = () => { const m = modeOn(); return m ? state.settings[m] : null; };
   // The plan keeps its finishing day: every time the numbers change (you went over, money came in) the daily
   // budget is worked out again as the highest one that still finishes by that day; at the minimum budget it
   // can't go lower, so the finishing day moves later instead. Money coming in lets the budget go back up.
@@ -361,16 +355,6 @@
     if (bp && bp.done) { bf.on = false; bf.builtOn = today; save(); setTimeout(() => { try { toast('Buffer built: your daily budget goes up from tomorrow'); } catch (e) {} }, 0); return null; }
     return bp;
   };
-  /** How far along the buffer is, 0 to 1 (the cards fill with liquid as it goes): days already behind you out
-   *  of all the days, these plus the days still to go. 15 days left after 1 day done = 1/16. */
-  function catchProgress() {
-    const c = modeCfg(), cp = c ? catchPlan() : null;
-    if (!cp || cp.auto) return 0;
-    if (cp.done || cp.missing <= 0.004) return 1;
-    if (!cp.etaDays) return 0;
-    const done = Math.max(0, L.diffDays(c.began || c.start, today));
-    return Math.max(0, Math.min(1, done / (done + cp.etaDays)));
-  }
   function withCatchup(ts) {
     const cp = catchPlan();
     if (!ts || !cp || !cp.today || ts.holiday) return ts;
