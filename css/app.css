@@ -335,10 +335,11 @@ a.btn.primary { color: var(--accent-ink); }
 .mbar-fill { height: 100%; border-radius: 6px; background: var(--accent); transition: width .3s; }
 .mbar.orange .mbar-fill { background: #ffa94d; }
 .mbar.thin { margin: 6px 0 2px; } .mbar.thin .mbar-track { height: 5px; }
-.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(80px, 1fr)); gap: 6px; margin: 6px 0 2px; }
+.kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; margin: 6px 0 2px; }
 .kv-box { padding: 6px 8px; border-radius: 10px; background: rgba(255, 255, 255, .04); border: 1px solid var(--line); min-width: 0; }
 .kv-k { font-size: 10px; text-transform: uppercase; letter-spacing: .06em; color: var(--muted); }
-.kv-v { font-size: 14px; font-weight: 700; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.kv-v { font-size: 14px; font-weight: 700; overflow-wrap: anywhere; line-height: 1.25; }
+.kv-sub { display: block; font-size: 11px; font-weight: 500; color: var(--muted); }
 .kv-v.bad { color: var(--bad); }
 .kv-note { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
 .link-btn { background: none; border: 0; padding: 4px 0; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }

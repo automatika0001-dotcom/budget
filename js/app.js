@@ -410,9 +410,9 @@
       const tr = state.settings.cuTrack;
       if (!tr || tr.per !== ledger.current.start || behind > L.num(tr.total) + 0.004 || tr.done) { state.settings.cuTrack = { per: ledger.current.start, total: L.r2(behind) }; save(); }
       const total = L.num(state.settings.cuTrack.total);
-      const next = ap.missing <= 0.004 ? null : !ap.eta ? null : ap.eta === ts.nextDate ? ['Tomorrow', money(ts.nextAllowance)] : ['Then', `${money(minDaily())}/day`];
+      const next = ap.missing <= 0.004 ? null : !ap.eta ? null : ap.eta === ts.nextDate ? ['Tomorrow', money(ts.nextAllowance)] : ['Then', `${money(minDaily())}<span class="kv-sub">a day</span>`];
       cu = barHtml('Caught up', L.r2(Math.max(0, total - ap.missing)), total) +
-        boxesHtml([['Today', money(t.limit)], next, ['Done', ap.missing <= 0.004 ? 'today' : ap.eta ? dShort(ap.eta) : 'never', ap.eta || ap.missing <= 0.004 ? '' : 'bad']]) +
+        boxesHtml([['Budget today', money(t.limit)], next, ['Done at', ap.missing <= 0.004 ? 'today' : ap.eta ? dShort(ap.eta) : 'never', ap.eta || ap.missing <= 0.004 ? '' : 'bad']]) +
         `<button class="link-btn" id="cuSet">Change budget or days</button>`;
     } else if (autoOn()) {
       if (state.settings.cuTrack) { delete state.settings.cuTrack; save(); }
@@ -430,8 +430,15 @@
     if (modeOn() === 'buffer' && cp0 && cp0.auto) bu += `<div class="kv-note">Buffer starts once you are caught up. <button class="link-btn" id="bfEdit">Change</button></div>`;
     if (modeOn() === 'buffer' && cp) {
       const total = L.num(bf.total || bf.debt);
+      // after it's built the buffer is put aside, so the daily budget after leaves it out
+      let after = null;
+      if (cp.eta) {
+        const per = ledger.current, from = L.addDays(cp.eta, 1);
+        if (per && from <= per.end) { const n = L.budgetDaysBetween(from, per.end, ledger.isHoliday || (() => false)); after = n > 0 ? L.r2(Math.max(0, L.num(cp.availAfter) - total) / n) : null; }
+        else after = L.typicalDaily(ledger);
+      }
       bu += barHtml('Set aside', L.r2(Math.max(0, total - cp.missing)), total, 'orange') +
-        boxesHtml([['Today', money(ts.dailyAllowance)], ['Done', cp.eta ? `${dShort(cp.eta)} · ${days(cp.etaDays)}` : 'never', cp.eta ? '' : 'bad'], bf.goal ? ['After', `${money(bf.goal)}/day`] : (cp.after ? ['After', `${money(cp.after)}/day`] : null)]) +
+        boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Done at', cp.eta ? `${dShort(cp.eta)}<span class="kv-sub">${days(cp.etaDays)}</span>` : 'never', cp.eta ? '' : 'bad'], after !== null ? ['After', `${money(after)}<span class="kv-sub">a day</span>`] : null]) +
         `<button class="link-btn" id="bfEdit">Change</button>`;
     }
     return `<div class="card catchup-card">
