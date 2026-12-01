@@ -376,14 +376,23 @@
     }
     return out;
   }
-  // The line in the main box while building a buffer.
+  // ---- compact pieces: a progress bar and a row of small boxes ----
+  // bar: how much of total is done; label on the left, "done / total" on the right
+  function barHtml(label, done, total, cls) {
+    const pct = total > 0 ? Math.max(0, Math.min(100, (done / total) * 100)) : 0;
+    return `<div class="mbar ${cls || ''}"><div class="mbar-top"><span>${label}</span><span class="num"><b>${money(done)}</b> / ${money(total)}</span></div>
+      <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div></div></div>`;
+  }
+  // boxes: [[label, value, class], ...]
+  const boxesHtml = (items) => `<div class="kv">${items.filter(Boolean).map(([k, v, c]) => `<div class="kv-box"><div class="kv-k">${k}</div><div class="kv-v num ${c || ''}">${v}</div></div>`).join('')}</div>`;
+  const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
+  // In the main box while building a buffer: one small bar.
   function catchLineHtml() {
     if (modeOn() !== 'buffer') return '';
     const cp = catchPlan();
     if (!cp || cp.auto) return '';
-    if (!cp.eta) return `<div class="cu-line"><b class="num">${money(cp.missing)}</b> still to set aside. At this minimum it can't be done: lower it in Buffer mode.</div>`;
-    const n = cp.etaDays, dd = `${n} day${n === 1 ? '' : 's'}`;
-    return `<div class="cu-line"><b class="num">${dd}</b> until your buffer is built, <b class="num">${money(cp.missing)}</b> still to set aside. After ${dd} your daily budget will be <b class="num">${money(cp.after)}</b>.</div>`;
+    const bf = bufCfg(), total = L.num(bf.total || bf.debt);
+    return barHtml('Building buffer', L.r2(Math.max(0, total - cp.missing)), total, 'thin');
   }
   // How far ahead of the even pace this pay month's spending was by yesterday (same as the Stats chart).
   // Last month's overspend is counted too: the part of it this month hasn't paid back yet.
@@ -391,37 +400,43 @@
   function catchupHtml(ts) {
     const bf = bufCfg();
     const cp0 = modeOn() ? catchPlan() : null;
-    const cp = cp0 && !cp0.auto ? cp0 : null; // automatic catch-up shows nowhere here (only in today's formula)
-    let body = '';
-    // a built buffer: what's left in it, and a way to give it back to the budget
-    const held = L.num(ledger.bufferLeft);
-    if (held > 0.004) body += `<div class="row"><span class="label">Buffer put aside</span><b class="num" style="color:#ffa94d">${money(held)}</b></div>
-      <div class="small muted">Not in your daily budget. A day you go over takes the difference from it.</div>
-      <button class="btn ghost block" id="bfBack" style="margin-top:8px">Give it back to the budget</button>`;
-    if (modeOn() === 'buffer' && cp0 && cp0.auto) body += '<div class="row"><span class="label">Buffer</span><span class="num muted">starts once you are caught up</span></div><button class="btn ghost block" id="bfEdit" style="margin-top:8px">Change</button>';
-    if (modeOn() === 'buffer' && cp) {
-      body += `<div class="row"><span class="label">Still to set aside</span><b class="num">${money(cp.missing)}</b> <span class="muted small">of ${money(bf.total || bf.debt)}</span></div>
-        ${ts.catchTake ? `<div class="row"><span class="label">Today's budget</span><span class="num">${money(ts.rawAllowance)} - ${money(ts.catchTake)} = <b>${money(ts.dailyAllowance)}</b></span></div>` : ''}
-        ${bf.goal ? `<div class="row"><span class="label">Goal</span><span class="num">${money(bf.goal)} a day after</span></div>` : ''}
-        <div class="row"><span class="label">Built</span><span class="num">${cp.eta ? `${dShort(cp.eta)} · ${cp.etaDays} day${cp.etaDays === 1 ? '' : 's'}` : 'never at this minimum'}</span></div>
-        <button class="btn ghost block" id="bfEdit" style="margin-top:8px">Change</button>`;
-    }
-    // Catch-up switch: automatic catch-up on or off. The look of the app doesn't change while catching up.
+    const cp = cp0 && !cp0.auto ? cp0 : null; // the buffer's own plan (catch-up runs by itself)
+    // ---- catch-up: a bar of what's paid back, then today / next / done in small boxes
     const ap = autoOn() ? autoPlan() : null;
-    // What's behind in total (today's cut included), and how the next days look. One figure per line.
-    let cuLine = '';
+    let cu = '';
     if (ap && ap.today) {
-      const t = ap.today, lines = [`Behind by <b class="num">${money(t.debtBefore)}</b>`, `Today <b class="num">${money(t.limit)}</b>`];
-      if (ap.missing <= 0.004) lines.push('Caught up after today');
-      else if (!ap.eta) lines.push('Never at this minimum: lower it in Settings');
-      else if (ap.eta === ts.nextDate) lines.push(`Tomorrow <b class="num">${money(ts.nextAllowance)}</b>, then caught up`);
-      else lines.push(`About <b class="num">${money(minDaily())}</b> a day until ${dShort(ap.eta)}, then caught up`);
-      cuLine = `<div class="small muted cu-lines" style="margin:-4px 0 8px">${lines.map((x) => `<div>${x}</div>`).join('')}</div>`;
+      const t = ap.today, behind = L.num(t.debtBefore);
+      // how much there was to catch up when it started: kept while it runs, so the bar fills as you pay it back
+      const tr = state.settings.cuTrack;
+      if (!tr || tr.per !== ledger.current.start || behind > L.num(tr.total) + 0.004 || tr.done) { state.settings.cuTrack = { per: ledger.current.start, total: L.r2(behind) }; save(); }
+      const total = L.num(state.settings.cuTrack.total);
+      const next = ap.missing <= 0.004 ? null : !ap.eta ? null : ap.eta === ts.nextDate ? ['Tomorrow', money(ts.nextAllowance)] : ['Then', `${money(minDaily())}/day`];
+      cu = barHtml('Caught up', L.r2(Math.max(0, total - ap.missing)), total) +
+        boxesHtml([['Today', money(t.limit)], next, ['Done', ap.missing <= 0.004 ? 'today' : ap.eta ? dShort(ap.eta) : 'never', ap.eta || ap.missing <= 0.004 ? '' : 'bad']]) +
+        `<button class="link-btn" id="cuSet">Change budget or days</button>`;
+    } else if (autoOn()) {
+      if (state.settings.cuTrack) { delete state.settings.cuTrack; save(); }
+      const paused = L.num(ledger.bufferMorning) > 0.004 && autoDebt() > 0.004;
+      cu = paused ? boxesHtml([['Behind', money(autoDebt())], ['Status', 'after buffer']])
+        : `<div class="kv-note">On track. Overspend: ${money(minDaily())}/day until caught up. <button class="link-btn" id="cuSet">Change</button></div>`;
     }
-    if (autoOn()) cuLine += `<button class="btn ghost block" id="cuSet" style="margin:0 0 10px">${ap && ap.today ? 'Change daily budget or days' : `Catch-up budget: ${money(minDaily())} a day`}</button>`;
-    return `<div class="card catchup-card"><div class="mode-switches">
-      <div class="toggle"><span><b>Catch-up</b></span><input type="checkbox" id="cuOn" ${autoOn() ? 'checked' : ''}></div>${cuLine}
-      <div class="toggle"><span><b>Buffer</b></span><input type="checkbox" id="bfOn" ${bf.on ? 'checked' : ''}></div></div>${body}</div>`;
+    // ---- buffer: building it, waiting for catch-up, or put aside
+    let bu = '';
+    const held = L.num(ledger.bufferLeft);
+    if (held > 0.004) {
+      const lastIn = ((bf.holds || []).filter((h) => L.num(h.amount) > 0).slice(-1)[0] || {}).amount;
+      bu += barHtml('Buffer left', held, Math.max(held, L.num(lastIn)), 'orange') + `<button class="link-btn" id="bfBack">Give it back to the budget</button>`;
+    }
+    if (modeOn() === 'buffer' && cp0 && cp0.auto) bu += `<div class="kv-note">Buffer starts once you are caught up. <button class="link-btn" id="bfEdit">Change</button></div>`;
+    if (modeOn() === 'buffer' && cp) {
+      const total = L.num(bf.total || bf.debt);
+      bu += barHtml('Set aside', L.r2(Math.max(0, total - cp.missing)), total, 'orange') +
+        boxesHtml([['Today', money(ts.dailyAllowance)], ['Done', cp.eta ? `${dShort(cp.eta)} · ${days(cp.etaDays)}` : 'never', cp.eta ? '' : 'bad'], bf.goal ? ['After', `${money(bf.goal)}/day`] : (cp.after ? ['After', `${money(cp.after)}/day`] : null)]) +
+        `<button class="link-btn" id="bfEdit">Change</button>`;
+    }
+    return `<div class="card catchup-card">
+      <div class="mode-row toggle"><span class="mode-name">Catch-up</span><input type="checkbox" id="cuOn" ${autoOn() ? 'checked' : ''}></div>${cu}
+      <div class="mode-row toggle" style="margin-top:12px"><span class="mode-name">Buffer</span><input type="checkbox" id="bfOn" ${bf.on ? 'checked' : ''}></div>${bu}</div>`;
   }
   function bindCatchup(v, ts) {
     const sw = $('#cuOn', v);
@@ -819,7 +834,7 @@
     if (!d || (d.holiday && !d.spent)) return '';
     const diff = d.diff;
     const over = diff > 0.005;
-    if (d.buf > 0) return `<div class="yday ${over ? 'bad' : 'buf'}">Yesterday ${money(d.buf)} taken from your buffer${over ? `, then ${money(diff)} over the limit` : ''}</div>`;
+    if (d.buf > 0) return `<div class="yday ${over ? 'bad' : 'buf'}">Yesterday ${money(d.buf)} from buffer${over ? ` + ${money(diff)} over` : ''}</div>`;
     return `<div class="yday ${over ? 'bad' : 'good'}">Yesterday ${money(Math.abs(diff))} ${over ? 'over' : 'under'} the limit</div>`;
   }
   function heroHtml(ts, over) {
@@ -829,7 +844,7 @@
         <div class="caption">Vacation mode</div>
         <div class="big holiday-word">HOLIDAY!</div>
         ${spent ? `<div class="holiday-over num">Over budget: ${money(ts.spentToday)}</div>` : '<div class="small muted" style="margin-bottom:6px">Today has no budget. Enjoy it.</div>'}
-        ${ts.bufToday > 0 ? `<div class="buf-line">${money(ts.bufToday)} taken from your buffer. ${money(ts.bufferLeft)} left in it.</div>` : ''}
+        ${ts.bufToday > 0 ? `<div class="chips"><span class="chip buf">From buffer <b class="num">${money(ts.bufToday)}</b></span><span class="chip">Buffer left <b class="num">${money(ts.bufferLeft)}</b></span></div>` : ''}
         ${catchLineHtml()}
         ${yesterdayHtml()}
         ${nextBoxHtml(ts)}
@@ -840,7 +855,7 @@
     return `<div class="card hero ${over && !covered ? 'over' : ''} ${covered ? 'buffered' : ''}">
         <div class="caption">${over ? 'Over today\'s budget by' : 'You can spend today'}</div>
         <div class="big num ${covered ? 'buf' : over ? 'bad' : ''}">${euroBig(ts.leftToday)}</div>
-        ${bufT > 0 ? `<div class="buf-line">${money(bufT)} taken from your buffer${stillOver > 0.005 ? `, ${money(stillOver)} still over` : ''}. ${money(ts.bufferLeft)} left in it.</div>` : ''}
+        ${bufT > 0 ? `<div class="chips"><span class="chip buf">From buffer <b class="num">${money(bufT)}</b></span>${stillOver > 0.005 ? `<span class="chip bad">Still over <b class="num">${money(stillOver)}</b></span>` : ''}<span class="chip">Buffer left <b class="num">${money(ts.bufferLeft)}</b></span></div>` : ''}
         <div class="chips">
           <span class="chip">Daily budget <b class="num">${money(ts.dailyAllowance)}</b></span>
           <span class="chip">Spent today <b class="num">${money(ts.spentToday)}</b></span>
