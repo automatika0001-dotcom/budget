@@ -160,9 +160,14 @@
     // A built buffer: money put aside (holds; a negative one gives money back), not part of the daily budget. A day
     // spent over its limit takes the difference from it (as long as there is some left): that day isn't over, and
     // the money comes back to the month after the day, so the next days keep their budget.
-    const bufHolds = {};
-    for (const h of ((s.buffer && s.buffer.holds) || [])) if (h && h.date && num(h.amount)) bufHolds[h.date] = r2((bufHolds[h.date] || 0) + num(h.amount));
-    const more = { resByDay, paidByDay, bufHolds };
+    // (a hold marked end: true is put aside after that day, so the day keeps its own budget: a month end)
+    const bufHolds = {}, bufHoldsEnd = {};
+    for (const h of ((s.buffer && s.buffer.holds) || [])) {
+      if (!h || !h.date || !num(h.amount)) continue;
+      const m = h.end ? bufHoldsEnd : bufHolds;
+      m[h.date] = r2((m[h.date] || 0) + num(h.amount));
+    }
+    const more = { resByDay, paidByDay, bufHolds, bufHoldsEnd };
     // Income totals in statistics leave investment payouts out: they are weighed against the money put in (above,
     // so they still shape the budget), and adding them to income would count the same money twice.
     const isInvI = (opts && opts.isInvestInc) || (() => false);
@@ -186,7 +191,7 @@
         const per = Object.assign({}, lock.per, { isCurrent: false, locked: true, days: lock.days || [] });
         carry = num(per.carryOut);
         if (per.bufLeftEnd !== undefined) bufLeft = num(per.bufLeftEnd);
-        else for (const d in bufHolds) if (d >= per.start && d <= per.end) bufLeft = Math.max(0, r2(bufLeft + bufHolds[d])); // locked before buffers had draws
+        else for (const m of [bufHolds, bufHoldsEnd]) for (const d in m) if (d >= per.start && d <= per.end) bufLeft = Math.max(0, r2(bufLeft + m[d])); // locked before buffers had draws
         savedTotal += num(per.saved);
         periods.push(per);
         p = periodFor(p.next, payDay);
@@ -264,7 +269,7 @@
       // buffer: what was put aside and what days over their limit took back, worked out day by day
       let bufIn = 0, bufDraw = 0, bufLeftEnd = bufLeft;
       const bufStart = bufLeft;
-      if (bufLeft > 0.004 || Object.keys(bufHolds).some((d) => d >= p.start && d <= p.end)) {
+      if (bufLeft > 0.004 || Object.keys(bufHolds).concat(Object.keys(bufHoldsEnd)).some((d) => d >= p.start && d <= p.end)) {
         const draft = { start: p.start, end: p.end, effectiveBase, incomeLater, incomeSteps, bufStart, savByDay };
         for (const d of dailySeries(draft, spentByDay, upto, adjByDay, statsFrom, isHoliday, fixedByDay, more)) { bufIn += d.bufIn || 0; bufDraw += d.buf || 0; bufLeftEnd = d.bufLeft; if (d.date === today) bufMorning = d.bufAvail; }
         bufIn = r2(bufIn); bufDraw = r2(bufDraw);
@@ -435,7 +440,7 @@
     const steps = per.incomeSteps || {};
     let planRate = null;
     const anchor = statsFrom && statsFrom > per.start ? statsFrom : per.start;
-    const bufHolds = (more && more.bufHolds) || {};
+    const bufHolds = (more && more.bufHolds) || {}, bufHoldsEnd = (more && more.bufHoldsEnd) || {};
     let bufLeft = num(per.bufStart); // buffer money put aside at the start of the day
     let budgetLeft = budgetDaysBetween(per.start, per.end, isHoliday); // budget days from d to period end
     for (let d = per.start; d <= per.end && d <= upTo; d = addDays(d, 1)) {
@@ -463,6 +468,9 @@
       out.push({ date: d, allow: r2(allow), plan, pool: r2(eff), income: r2(inc), reserve: r2(rz), paidRes: r2(pd), spent: r2(spent), fixed: r2(fx), diff: r2(spent - allow - buf), buf, bufIn: r2(bufIn), bufLeft, bufAvail, cum: r2(before + spent), before: r2(before), daysLeft, budgetDaysLeft: budgetLeft, holiday });
       before += spent;
       eff += buf;
+      // put aside once the day is done (a buffer half built when its month ends)
+      const endIn = bufHoldsEnd[d] || 0;
+      if (endIn) { eff -= endIn; bufLeft = r2(bufLeft + endIn); out[out.length - 1].bufIn = r2(out[out.length - 1].bufIn + endIn); out[out.length - 1].bufLeft = bufLeft; }
       if (!holiday) budgetLeft--;
     }
     return out;
@@ -641,10 +649,14 @@
     let todayRow = null;
     for (const d of daysInRange(ledger, cfg.start, today, today)) {
       const tk = take(d.date, d.allow, debt, d.holiday, pace);
-      const row = { raw: d.allow, take: tk, limit: r2(d.allow - tk), debtBefore: r2(debt), spent: d.spent, holiday: d.holiday, avail: d.pool !== undefined ? d.pool - d.before : d.allow };
+      // what a day puts aside (or gives back) is measured against the even pace (pace, or the day's planned share
+      // `plan`), not the day's budget: money left unspent raises the next days' budgets, and counting it again
+      // there would count the same euro twice
+      const base = pace > 0 ? pace : d.plan !== null && d.plan !== undefined ? d.plan : d.allow;
+      const row = { raw: d.allow, base, take: tk, limit: r2(d.allow - tk), debtBefore: r2(debt), spent: d.spent, holiday: d.holiday, avail: d.pool !== undefined ? d.pool - d.before : d.allow };
       byDay[d.date] = row;
       if (d.date === today) { todayRow = row; break; }
-      debt = r2(debt + d.spent - (pace > 0 ? pace : d.allow));
+      debt = r2(debt + d.spent - (d.holiday ? 0 : base));
       if (debt <= 0.004) { debt = 0; break; }
     }
     // live: today as if its limit gets used in full (or what was really spent, if more)
@@ -652,7 +664,7 @@
     const t = todayRow;
     if (t && debt > 0.004) {
       const used = t.holiday ? t.spent : Math.max(t.spent, t.limit);
-      missing = r2(Math.max(0, debt + used - (t.holiday ? 0 : pace > 0 ? pace : t.raw)));
+      missing = r2(Math.max(0, debt + used - (t.holiday ? 0 : t.base)));
       const availNext = t.avail - used;
       forecast = missing <= 0.004
         ? { date: today, days: 1, after: catchupForecast(ledger, take, 0, addDays(today, 1), availNext, today).after }

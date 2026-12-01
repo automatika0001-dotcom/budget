@@ -772,3 +772,19 @@ console.log('investment tests passed');
   near(lg2.bufferLeft, 0, 'nothing put aside after giving it back');
   console.log('buffer tests passed');
 }
+
+// ---- a buffer lasts into the next months (never goes to savings) ----
+{
+  const st = { settings: { payDay: 1, monthlySaving: 0, startDate: '2026-12-01', statsFrom: '2026-12-01', buffer: { holds: [{ date: '2026-12-01', amount: 50 }, { date: '2026-12-31', amount: 20, end: true }] } },
+    incomes: [{ id: 'i', date: '2026-12-01', amount: 380, kind: 'salary' }, { id: 'j', date: '2027-01-01', amount: 310, kind: 'salary' }], expenses: [], reserves: [] };
+  for (let d = 1; d <= 31; d++) st.expenses.push({ id: 'd' + d, date: `2026-12-${String(d).padStart(2, '0')}`, amount: 10 });
+  st.expenses.push({ id: 'big', date: '2027-01-02', amount: 40 });
+  const lg = L.buildLedger(st, '2027-01-03');
+  const dec = lg.periods.find((p) => p.start === '2026-12-01'), jan = lg.current;
+  near(L.daysInRange(lg, '2026-12-31', '2026-12-31', '2027-01-03')[0].allow, 330 - 300, 'a month-end put-aside keeps that day\'s budget');
+  near(dec.leftover, 380 - 50 - 310 - 20, 'December: the buffer is not left over (not saved)');
+  const j2 = L.daysInRange(lg, '2027-01-02', '2027-01-02', '2027-01-03')[0];
+  near(j2.buf, 40 - j2.allow, 'January: the buffer from December pays the day over');
+  near(lg.bufferLeft, 70 - (40 - j2.allow), 'what is left stays put aside');
+  console.log('buffer across months tests passed');
+}

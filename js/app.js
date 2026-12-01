@@ -165,6 +165,22 @@
     today = L.todayStr();
     const opts = ledgerOpts();
     ledger = L.buildLedger(state, today, opts);
+    // A buffer still being built when its month ends: what's set aside so far is put aside on that month's last
+    // day (so it doesn't go to savings), and the rest is built in the new month. Done before the month is locked.
+    const bf = state.settings.buffer;
+    for (let guard = 0; guard < 24 && bf && bf.on && !bf.waiting && bf.start && ledger.current && bf.start < ledger.current.start; guard++) {
+      const per = ledger.periods.find((p) => bf.start >= p.start && bf.start <= p.end);
+      if (!per || per.isCurrent || per.locked) { bf.start = ledger.current.start; break; }
+      const lg = L.buildLedger(state, per.end, opts);
+      const cp = L.catchupPlan(lg, Object.assign({}, bf, { on: true }), per.end);
+      const t = cp && cp.today;
+      const left = cp && cp.done ? 0 : t ? Math.max(0, L.r2(t.debtBefore + t.spent - (t.holiday ? 0 : t.base))) : cp ? L.num(cp.debt) : L.num(bf.debt); // still to set aside after that last day
+      const put = L.r2(L.num(bf.debt) - left);
+      if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: per.end, amount: put, end: true }]); // after that day: it keeps its budget
+      bf.debt = left; bf.start = L.addDays(per.end, 1);
+      if (left <= 0.004) { bf.on = false; bf.builtOn = per.end; }
+      save(); ledger = L.buildLedger(state, today, opts);
+    }
     // A finished month is locked 3 days after it ends (late bank bookings): its results never change again.
     const locks = L.monthsToLock(ledger, today, 3);
     if (locks.length) {
@@ -357,7 +373,7 @@
     if (bp && bp.done) {
       // built: the money is put aside (not in the daily budget); days over their limit take from it
       bf.on = false; bf.builtOn = today;
-      bf.holds = (bf.holds || []).concat([{ date: today, amount: L.r2(L.num(bf.total || bf.debt)) }]);
+      bf.holds = (bf.holds || []).concat([{ date: today, amount: L.r2(L.num(bf.debt || bf.total)) }]); // what's left to put aside (a month end may have put some aside already)
       save(); setTimeout(() => { try { toast('Buffer built: it is put aside and pays for days you go over'); } catch (e) {} }, 0); return null;
     }
     return bp;
