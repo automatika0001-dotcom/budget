@@ -157,7 +157,12 @@
     const paidByDay = sumByDay(allExp.filter(fromReserve));
     const spentByDay = sumByDay(allExp.filter((e) => !fromReserve(e) && !isFixed(e)));
     const fixedByDay = sumByDay(allExp.filter((e) => !fromReserve(e) && isFixed(e)));
-    const more = { resByDay, paidByDay };
+    // A built buffer: money put aside (holds; a negative one gives money back), not part of the daily budget. A day
+    // spent over its limit takes the difference from it (as long as there is some left): that day isn't over, and
+    // the money comes back to the month after the day, so the next days keep their budget.
+    const bufHolds = {};
+    for (const h of ((s.buffer && s.buffer.holds) || [])) if (h && h.date && num(h.amount)) bufHolds[h.date] = r2((bufHolds[h.date] || 0) + num(h.amount));
+    const more = { resByDay, paidByDay, bufHolds };
     // Income totals in statistics leave investment payouts out: they are weighed against the money put in (above,
     // so they still shape the budget), and adding them to income would count the same money twice.
     const isInvI = (opts && opts.isInvestInc) || (() => false);
@@ -169,6 +174,7 @@
     const periods = [];
     let savedTotal = num(s.startingSaved);
     let carry = num(s.openingCarry);
+    let bufLeft = 0, bufMorning = 0; // buffer money still put aside (carried from month to month); this morning's
     if (!s.startDate || s.startDate > today) return { periods, savedTotal, current: null, spentByDay, fixedByDay, incomeByDay, adjByDay, more, statsFrom, isHoliday };
     let p = periodFor(s.startDate, payDay);
     let guard = 0;
@@ -179,6 +185,8 @@
         // Finished month: its numbers are final. Only what it hands over (an overspend) reaches the next month.
         const per = Object.assign({}, lock.per, { isCurrent: false, locked: true, days: lock.days || [] });
         carry = num(per.carryOut);
+        if (per.bufLeftEnd !== undefined) bufLeft = num(per.bufLeftEnd);
+        else for (const d in bufHolds) if (d >= per.start && d <= per.end) bufLeft = Math.max(0, r2(bufLeft + bufHolds[d])); // locked before buffers had draws
         savedTotal += num(per.saved);
         periods.push(per);
         p = periodFor(p.next, payDay);
@@ -242,17 +250,6 @@
         adjust = r2(adjust + delta);
         adjByDay[x.date] = r2((adjByDay[x.date] || 0) + delta);
       }
-      // Only what happened up to today: an entry dated later in this month counts on its own day, so "left" and
-      // the daily budget always agree.
-      const upto = p.end < today ? p.end : today;
-      const reserve = sumRange(resByDay, p.start, upto);
-      const effective = r2(effectiveBase + adjust + reserve);
-      const fixed = sumRange(fixedByDay, p.start, upto);
-      const daily = sumRange(spentByDay, p.start, upto);
-      const paidRes = sumRange(paidByDay, p.start, upto);
-      const spent = r2(daily + fixed + paidRes); // all money that went out this period
-      const leftover = r2(effective - spent);
-      const inv = investIn(invest, p.start, p.end);
       // saving changed during this month: the days before the change had the old saving
       const savByDay = {};
       if (savLog.length) {
@@ -260,7 +257,27 @@
         if (d0) savByDay[p.start] = d0;
         for (const x of savLog) if (x.date > p.start && x.date <= p.end) savByDay[x.date] = r2((savByDay[x.date] || 0) - (num(x.to) - num(x.from)));
       }
-      const per = Object.assign({}, p, { savByDay, invest: inv, incomeSteps, incomeLater: r2(incomeLater), income, incomeExpected, salaryToCome, advance: r2(advance), saving: S, base, carryIn: r2(carry), rolloverIn: r2(rolloverIn), adjust, effectiveBase, effective, reserve: r2(reserve), spent, daily: r2(daily), fixed: r2(fixed), paidRes: r2(paidRes), leftover, isCurrent });
+      // Only what happened up to today: an entry dated later in this month counts on its own day, so "left" and
+      // the daily budget always agree.
+      const upto = p.end < today ? p.end : today;
+      const reserve = sumRange(resByDay, p.start, upto);
+      // buffer: what was put aside and what days over their limit took back, worked out day by day
+      let bufIn = 0, bufDraw = 0, bufLeftEnd = bufLeft;
+      const bufStart = bufLeft;
+      if (bufLeft > 0.004 || Object.keys(bufHolds).some((d) => d >= p.start && d <= p.end)) {
+        const draft = { start: p.start, end: p.end, effectiveBase, incomeLater, incomeSteps, bufStart, savByDay };
+        for (const d of dailySeries(draft, spentByDay, upto, adjByDay, statsFrom, isHoliday, fixedByDay, more)) { bufIn += d.bufIn || 0; bufDraw += d.buf || 0; bufLeftEnd = d.bufLeft; if (d.date === today) bufMorning = d.bufAvail; }
+        bufIn = r2(bufIn); bufDraw = r2(bufDraw);
+      }
+      bufLeft = bufLeftEnd;
+      const effective = r2(effectiveBase + adjust + reserve - bufIn + bufDraw);
+      const fixed = sumRange(fixedByDay, p.start, upto);
+      const daily = sumRange(spentByDay, p.start, upto);
+      const paidRes = sumRange(paidByDay, p.start, upto);
+      const spent = r2(daily + fixed + paidRes); // all money that went out this period
+      const leftover = r2(effective - spent);
+      const inv = investIn(invest, p.start, p.end);
+      const per = Object.assign({}, p, { bufStart, bufIn, bufDraw, bufLeftEnd: r2(bufLeftEnd), savByDay, invest: inv, incomeSteps, incomeLater: r2(incomeLater), income, incomeExpected, salaryToCome, advance: r2(advance), saving: S, base, carryIn: r2(carry), rolloverIn: r2(rolloverIn), adjust, effectiveBase, effective, reserve: r2(reserve), spent, daily: r2(daily), fixed: r2(fixed), paidRes: r2(paidRes), leftover, isCurrent });
       if (!isCurrent) {
         // Closed month: an overspend carries into the next month; anything left over goes to savings.
         let toSavings = 0, carryOut = 0;
@@ -276,7 +293,7 @@
       periods.push(per);
       p = periodFor(p.next, payDay);
     }
-    return { periods, savedTotal: r2(savedTotal), current: periods.find((x) => x.isCurrent) || null, spentByDay, fixedByDay, incomeByDay, adjByDay, more, statsFrom, isHoliday, items: { exp: allExp, inc: incomesB }, invest };
+    return { periods, savedTotal: r2(savedTotal), current: periods.find((x) => x.isCurrent) || null, spentByDay, fixedByDay, incomeByDay, adjByDay, more, statsFrom, isHoliday, items: { exp: allExp, inc: incomesB }, invest, bufferLeft: r2(bufLeft), bufferMorning: r2(bufMorning) };
   }
 
   // ---------- short-term investments ----------
@@ -418,12 +435,18 @@
     const steps = per.incomeSteps || {};
     let planRate = null;
     const anchor = statsFrom && statsFrom > per.start ? statsFrom : per.start;
+    const bufHolds = (more && more.bufHolds) || {};
+    let bufLeft = num(per.bufStart); // buffer money put aside at the start of the day
     let budgetLeft = budgetDaysBetween(per.start, per.end, isHoliday); // budget days from d to period end
     for (let d = per.start; d <= per.end && d <= upTo; d = addDays(d, 1)) {
       const adj = adjByDay[d] || 0;
       const fx = fixedByDay[d] || 0; // rent/utilities paid today: taken off the month's money before today's allowance
       const inc = steps[d] || 0; // income that arrived today
-      const rz = (resByDay[d] || 0) + ((per.savByDay && per.savByDay[d]) || 0), pd = paidByDay[d] || 0; // reserved (-) / released (+) or saving changed, paid from a reserve
+      // buffer put aside today (or given back, never more than is left): out of the month's money like a reserve
+      let bufIn = bufHolds[d] || 0;
+      if (bufIn < 0) bufIn = -Math.min(-bufIn, bufLeft);
+      bufLeft = r2(bufLeft + bufIn);
+      const rz = (resByDay[d] || 0) + ((per.savByDay && per.savByDay[d]) || 0) - bufIn, pd = paidByDay[d] || 0; // reserved (-) / released (+), saving changed, buffer put aside; paid from a reserve
       eff += adj - fx + inc + rz - pd;
       const holiday = isHoliday(d);
       const daysLeft = diffDays(d, per.end) + 1;
@@ -432,8 +455,14 @@
       if (d === anchor || ((adj || fx || inc || rz || pd) && d > anchor)) planRate = budgetLeft > 0 ? available / budgetLeft : 0;
       const plan = planRate === null ? null : (holiday ? 0 : planRate);
       const spent = spentByDay[d] || 0;
-      out.push({ date: d, allow: r2(allow), plan, pool: r2(eff), income: r2(inc), reserve: r2(rz), paidRes: r2(pd), spent: r2(spent), fixed: r2(fx), diff: r2(spent - allow), cum: r2(before + spent), before: r2(before), daysLeft, budgetDaysLeft: budgetLeft, holiday });
+      // over the limit with buffer money left: the buffer pays the difference, so the day isn't over and the money
+      // comes back to the month once the day is done (the next days keep their budget)
+      const bufAvail = bufLeft; // in the buffer this morning
+      const buf = bufLeft > 0.004 && spent - allow > 0.004 ? r2(Math.min(spent - allow, bufLeft)) : 0;
+      bufLeft = r2(bufLeft - buf);
+      out.push({ date: d, allow: r2(allow), plan, pool: r2(eff), income: r2(inc), reserve: r2(rz), paidRes: r2(pd), spent: r2(spent), fixed: r2(fx), diff: r2(spent - allow - buf), buf, bufIn: r2(bufIn), bufLeft, bufAvail, cum: r2(before + spent), before: r2(before), daysLeft, budgetDaysLeft: budgetLeft, holiday });
       before += spent;
+      eff += buf;
       if (!holiday) budgetLeft--;
     }
     return out;
@@ -455,10 +484,10 @@
     // Preview of the next budget day: assume today's budget gets spent in full. Overspending lowers it
     // right away; money left unspent today only raises it once the day is over (the real calculation
     // tomorrow uses what was actually spent).
-    const usedToday = Math.max(t.spent, t.allow);
+    const usedToday = Math.max(t.spent - (t.buf || 0), t.allow); // the buffer pays what's over
     const nextAllowance = next ? r2(Math.max(0, t.pool - t.before - usedToday) / budgetDaysBetween(next, per.end, isHoliday)) : null;
     return {
-      period: per, holiday: t.holiday, dailyAllowance: t.allow, spentToday: t.spent, leftToday: r2(t.allow - t.spent),
+      period: per, holiday: t.holiday, dailyAllowance: t.allow, spentToday: t.spent, leftToday: r2(t.allow - t.spent), bufToday: t.buf || 0, bufferLeft: t.bufLeft || 0,
       daysLeft: t.daysLeft, budgetDaysLeft: t.budgetDaysLeft, remainingMonth,
       nextDate: next, nextAllowance, nextIsTomorrow: next === addDays(today, 1),
       tomorrow: next === addDays(today, 1) ? nextAllowance : null // kept for older screens
@@ -498,9 +527,10 @@
     let S = 0, P = 0, Lm = 0;
     const last = upTo && upTo < today ? upTo : today;
     if (last < p0) return { spent: 0, pace: 0, gap: 0 };
+    // spending the buffer paid for doesn't count (nor the money it gave back): it never puts you behind
     for (const d of daysInRange(ledger, p0, last, today)) {
       const Sb = S, pr = d.paidRes || 0;
-      S += d.spent + pr; P += pr;
+      S += d.spent - (d.buf || 0) + pr; P += pr;
       Lm = Sb + pr + Math.max(0, d.pool !== undefined ? d.pool - d.before : 0);
     }
     const k = budgetDaysBetween(p0, last, isHol), K = Math.max(1, budgetDaysBetween(p0, per.end, isHol));
@@ -678,10 +708,12 @@
     if (!days.length) return { days: 0, avgDiff: 0, totalSpent: 0, totalAllow: 0, pct: 0, overDays: 0, underDays: 0 };
     // avgDiff: spent minus that day's live allowance. pct: total spent vs the even-pace plan for those days.
     let sp = 0, al = 0, diff = 0, over = 0, under = 0;
-    for (const d of days) { sp += d.spent; al += d.plan || 0; diff += d.diff; if (d.diff > 0.005) over++; else under++; }
+    // spending the buffer paid for isn't over (diff already leaves it out)
+    let bufDays = 0, bufUsed = 0;
+    for (const d of days) { sp += d.spent - (d.buf || 0); al += d.plan || 0; diff += d.diff; if (d.diff > 0.005) over++; else if (d.buf > 0) bufDays++; else under++; if (d.buf > 0) bufUsed += d.buf; }
     return {
       days: days.length, avgDiff: r2(diff / days.length), totalSpent: r2(sp), totalAllow: r2(al),
-      pct: al > 0 ? (sp - al) / al : 0, overDays: over, underDays: under
+      pct: al > 0 ? (sp - al) / al : 0, overDays: over, underDays: under, bufDays, bufUsed: r2(bufUsed)
     };
   }
 

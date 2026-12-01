@@ -316,3 +316,10 @@ a.btn.primary { color: var(--accent-ink); }
 .p2p-line:last-child { border-top: 1px dashed var(--line); margin-top: 3px; padding-top: 4px; font-weight: 600; }
 
 .toast-undo { margin-left: 10px; background: none; border: 0; color: inherit; font: inherit; font-weight: 800; text-decoration: underline; padding: 2px 4px; cursor: pointer; }
+
+/* buffer: a day it paid for is orange, not over */
+.cal .day.buf { background: #33260f; } .cal .day.buf .s { color: #ffa94d; }
+.yday.buf, .big.buf, .buf-line { color: #ffa94d; }
+.buf-line { font-size: 13px; font-weight: 600; margin: 2px 0 8px; }
+.chip.buf { color: #ffa94d; border-color: rgba(255, 169, 77, .4); }
+.hero.buffered { background: radial-gradient(120% 90% at 100% 0%, #3a2a10 0%, var(--surface) 60%); }

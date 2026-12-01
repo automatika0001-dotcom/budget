@@ -738,3 +738,37 @@ console.log('investment tests passed');
   near(lg.current.effective, 900, 'the month ends with the new saving');
   console.log('saving change tests passed');
 }
+
+// ---- a built buffer pays for days over the limit ----
+{
+  const base = () => ({ settings: { payDay: 1, monthlySaving: 0, startDate: '2026-12-01', statsFrom: '2026-12-01', buffer: { holds: [{ date: '2026-12-01', amount: 50 }] } },
+    incomes: [{ id: 'i', date: '2026-12-01', amount: 360, kind: 'salary' }], expenses: [], reserves: [] });
+  // 31 days, 360 - 50 put aside = 310 = 10 a day
+  const st = base();
+  st.expenses.push({ id: 'z', date: '2026-12-01', amount: 10 }, { id: 'a', date: '2026-12-02', amount: 30 }); // day 2: 20 over, the buffer pays
+  let lg = L.buildLedger(st, '2026-12-03');
+  let d = Object.fromEntries(L.daysInRange(lg, '2026-12-01', '2026-12-03', '2026-12-03').map((x) => [x.date, x]));
+  near(d['2026-12-01'].allow, 10, 'the buffer is out of the daily budget');
+  near(d['2026-12-02'].buf, 20, 'the buffer pays what is over');
+  near(d['2026-12-02'].diff, 0, 'that day is not over');
+  near(d['2026-12-03'].allow, 10, 'the next day keeps its budget');
+  near(lg.bufferLeft, 30, '30 left in the buffer');
+  near(L.paceGap(lg, '2026-12-03', '2026-12-02').gap, 0, 'not behind: no catch-up');
+  // runs out and goes over on top
+  st.expenses.push({ id: 'b', date: '2026-12-03', amount: 50 }); // 40 over, 30 in the buffer: 10 really over
+  lg = L.buildLedger(st, '2026-12-04');
+  d = Object.fromEntries(L.daysInRange(lg, '2026-12-01', '2026-12-04', '2026-12-04').map((x) => [x.date, x]));
+  near(d['2026-12-03'].buf, 30, 'the rest of the buffer');
+  near(d['2026-12-03'].diff, 10, 'what it could not pay is over');
+  near(lg.bufferLeft, 0, 'buffer empty');
+  near(d['2026-12-04'].allow, (280 - 10) / 28, 'after it: back to normal, the overspend lowers the next days');
+  near(L.paceGap(lg, '2026-12-04', '2026-12-03').gap, 10 - 10 * 0, 'only the part over counts as behind', 0.5);
+  near(L.overUnderStats(L.daysInRange(lg, '2026-12-01', '2026-12-03', '2026-12-04')).bufDays, 1, 'one day fully paid by the buffer');
+  near(lg.current.effective - lg.current.spent, 360 - 50 + 50 - 90, 'left: the buffer money used is back in the month');
+  // given back
+  const st2 = base(); st2.settings.buffer.holds.push({ date: '2026-12-02', amount: -50 });
+  const lg2 = L.buildLedger(st2, '2026-12-02');
+  near(L.daysInRange(lg2, '2026-12-02', '2026-12-02', '2026-12-02')[0].allow, 12, 'given back: in the budget again (nothing spent on day 1)');
+  near(lg2.bufferLeft, 0, 'nothing put aside after giving it back');
+  console.log('buffer tests passed');
+}

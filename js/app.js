@@ -334,6 +334,8 @@
   // The Catch-up switch (on by default): on = it starts by itself whenever you're over budget; off = never.
   const autoOn = () => state.settings.autoCatchup !== false;
   function autoPlan() {
+    // a buffer put aside pays for days over: catch-up waits until it's used up, then starts as usual
+    if (L.num(ledger.bufferMorning) > 0.004) return null;
     if (!autoOn()) return null;
     const D = autoDebt();
     if (!(D > 0.004)) return null;
@@ -352,7 +354,12 @@
     const bf = bufCfg();
     if (bf.waiting) { bf.waiting = false; bf.start = today; bf.began = today; save(); } // catch-up is over: the buffer starts now
     const bp = L.catchupPlan(ledger, adapted(bf), today);
-    if (bp && bp.done) { bf.on = false; bf.builtOn = today; save(); setTimeout(() => { try { toast('Buffer built: your daily budget goes up from tomorrow'); } catch (e) {} }, 0); return null; }
+    if (bp && bp.done) {
+      // built: the money is put aside (not in the daily budget); days over their limit take from it
+      bf.on = false; bf.builtOn = today;
+      bf.holds = (bf.holds || []).concat([{ date: today, amount: L.r2(L.num(bf.total || bf.debt)) }]);
+      save(); setTimeout(() => { try { toast('Buffer built: it is put aside and pays for days you go over'); } catch (e) {} }, 0); return null;
+    }
     return bp;
   };
   function withCatchup(ts) {
@@ -386,9 +393,14 @@
     const cp0 = modeOn() ? catchPlan() : null;
     const cp = cp0 && !cp0.auto ? cp0 : null; // automatic catch-up shows nowhere here (only in today's formula)
     let body = '';
-    if (modeOn() === 'buffer' && cp0 && cp0.auto) body = '<div class="row"><span class="label">Buffer</span><span class="num muted">starts once you are caught up</span></div><button class="btn ghost block" id="bfEdit" style="margin-top:8px">Change</button>';
+    // a built buffer: what's left in it, and a way to give it back to the budget
+    const held = L.num(ledger.bufferLeft);
+    if (held > 0.004) body += `<div class="row"><span class="label">Buffer put aside</span><b class="num" style="color:#ffa94d">${money(held)}</b></div>
+      <div class="small muted">Not in your daily budget. A day you go over takes the difference from it.</div>
+      <button class="btn ghost block" id="bfBack" style="margin-top:8px">Give it back to the budget</button>`;
+    if (modeOn() === 'buffer' && cp0 && cp0.auto) body += '<div class="row"><span class="label">Buffer</span><span class="num muted">starts once you are caught up</span></div><button class="btn ghost block" id="bfEdit" style="margin-top:8px">Change</button>';
     if (modeOn() === 'buffer' && cp) {
-      body = `<div class="row"><span class="label">Still to set aside</span><b class="num">${money(cp.missing)}</b> <span class="muted small">of ${money(bf.total || bf.debt)}</span></div>
+      body += `<div class="row"><span class="label">Still to set aside</span><b class="num">${money(cp.missing)}</b> <span class="muted small">of ${money(bf.total || bf.debt)}</span></div>
         ${ts.catchTake ? `<div class="row"><span class="label">Today's budget</span><span class="num">${money(ts.rawAllowance)} - ${money(ts.catchTake)} = <b>${money(ts.dailyAllowance)}</b></span></div>` : ''}
         ${bf.goal ? `<div class="row"><span class="label">Goal</span><span class="num">${money(bf.goal)} a day after</span></div>` : ''}
         <div class="row"><span class="label">Built</span><span class="num">${cp.eta ? `${dShort(cp.eta)} · ${cp.etaDays} day${cp.etaDays === 1 ? '' : 's'}` : 'never at this minimum'}</span></div>
@@ -424,6 +436,13 @@
     };
     const be = $('#bfEdit', v); if (be) be.onclick = () => openBuffer(ts, true);
     const cs = $('#cuSet', v); if (cs) cs.onclick = () => openCatchupSet();
+    const bb = $('#bfBack', v);
+    if (bb) bb.onclick = () => {
+      const left = L.num(ledger.bufferLeft); if (!(left > 0)) return;
+      if (!confirm(`Give ${money(left)} back to this month's budget?`)) return;
+      const bf = bufCfg(); bf.holds = (bf.holds || []).concat([{ date: today, amount: -L.r2(left) }]);
+      save(); render(); toast(`${money(left)} back in your budget`);
+    };
   }
   // Catch-up: set the daily budget while catching up, or the number of days; the other follows as you type.
   // Each catch-up day pays back the even pace minus that day's budget, so days = behind / (pace - budget).
@@ -792,7 +811,7 @@
     if (!d) return d;
     const lim = realLimits()[d.date];
     if (lim === undefined || d.holiday) return d;
-    return Object.assign({}, d, { normalAllow: d.allow, allow: lim, diff: L.r2(d.spent - lim) });
+    return Object.assign({}, d, { normalAllow: d.allow, allow: lim, diff: L.r2(d.spent - lim - (d.buf || 0)) });
   }
   function yesterdayHtml() {
     const y = L.addDays(today, -1);
@@ -800,6 +819,7 @@
     if (!d || (d.holiday && !d.spent)) return '';
     const diff = d.diff;
     const over = diff > 0.005;
+    if (d.buf > 0) return `<div class="yday ${over ? 'bad' : 'buf'}">Yesterday ${money(d.buf)} taken from your buffer${over ? `, then ${money(diff)} over the limit` : ''}</div>`;
     return `<div class="yday ${over ? 'bad' : 'good'}">Yesterday ${money(Math.abs(diff))} ${over ? 'over' : 'under'} the limit</div>`;
   }
   function heroHtml(ts, over) {
@@ -809,14 +829,18 @@
         <div class="caption">Vacation mode</div>
         <div class="big holiday-word">HOLIDAY!</div>
         ${spent ? `<div class="holiday-over num">Over budget: ${money(ts.spentToday)}</div>` : '<div class="small muted" style="margin-bottom:6px">Today has no budget. Enjoy it.</div>'}
+        ${ts.bufToday > 0 ? `<div class="buf-line">${money(ts.bufToday)} taken from your buffer. ${money(ts.bufferLeft)} left in it.</div>` : ''}
         ${catchLineHtml()}
         ${yesterdayHtml()}
         ${nextBoxHtml(ts)}
       </div>`;
     }
-    return `<div class="card hero ${over ? 'over' : ''}">
+    // Over today with a buffer: it pays the difference (orange); only what it can't cover is really over (red).
+    const bufT = ts.bufToday || 0, stillOver = over ? L.r2(-ts.leftToday - bufT) : 0, covered = over && bufT > 0 && stillOver <= 0.005;
+    return `<div class="card hero ${over && !covered ? 'over' : ''} ${covered ? 'buffered' : ''}">
         <div class="caption">${over ? 'Over today\'s budget by' : 'You can spend today'}</div>
-        <div class="big num ${over ? 'bad' : ''}">${euroBig(ts.leftToday)}</div>
+        <div class="big num ${covered ? 'buf' : over ? 'bad' : ''}">${euroBig(ts.leftToday)}</div>
+        ${bufT > 0 ? `<div class="buf-line">${money(bufT)} taken from your buffer${stillOver > 0.005 ? `, ${money(stillOver)} still over` : ''}. ${money(ts.bufferLeft)} left in it.</div>` : ''}
         <div class="chips">
           <span class="chip">Daily budget <b class="num">${money(ts.dailyAllowance)}</b></span>
           <span class="chip">Spent today <b class="num">${money(ts.spentToday)}</b></span>
@@ -1010,7 +1034,7 @@
       const info = days[ds];
       let cls = 'day';
       if (ds === today) cls += ' today';
-      if (info && ds <= today) cls += info.diff > 0.005 ? ' over' : ' under';
+      if (info && ds <= today) cls += info.diff > 0.005 ? ' over' : info.buf > 0 ? ' buf' : ' under'; // orange: the buffer paid what was over
       if (d === payDay) cls += ' payday';
       if (ledger.isHoliday && ledger.isHoliday(ds)) cls += ' holiday';
       cells += `<div class="${cls}" data-date="${ds}"><span class="d">${d}</span><span class="s num">${sp ? fmtEUR0.format(Math.round(sp)) : ''}</span></div>`;
@@ -1076,6 +1100,8 @@
         if (L.num(p.saving)) out.push(line('Saving', signed(-p.saving)));
         if (L.num(p.adjust)) out.push(line('Rebalanced', signed(p.adjust)));
         if (held) out.push(line('Reserved', signed(-held)));
+        const bufNet = L.r2(L.num(p.bufDraw) - L.num(p.bufIn)); // put aside (-), taken back on days over (+)
+        if (Math.abs(bufNet) > 0.004) out.push(line('Buffer', signed(bufNet)));
         if (inv) out.push(line('Invested, not back yet', signed(-inv)));
         out.push(line('Spent', money(L.r2(L.num(p.spent) - inv))));
       } else {
@@ -1097,7 +1123,8 @@
     openSheet(`<h3>${dLong(date)}</h3>
       ${info ? `<div class="chips" style="margin-bottom:12px">${info.holiday ? '<span class="chip" style="color:#6ab8f2"><b>HOLIDAY</b></span>' : ''}<span class="chip">Daily budget <b class="num">${money(info.allow)}</b>${info.normalAllow !== undefined && Math.abs(info.normalAllow - info.allow) > 0.004 ? ` <span class="muted">(${info.allow < info.normalAllow ? 'catch-up' : 'minimum'})</span>` : ''}</span>
         <span class="chip">Spent <b class="num">${money(info.spent)}</b></span>
-        <span class="chip ${info.diff > 0 ? 'bad' : 'good'}"><b class="num">${info.diff > 0 ? 'Over ' : 'Under '}${money(Math.abs(info.diff))}</b></span></div>` : ''}
+        ${info.buf > 0 ? `<span class="chip buf"><b class="num">${money(info.buf)} from buffer</b></span>` : ''}
+        ${info.buf > 0 && info.diff <= 0.005 ? '' : `<span class="chip ${info.diff > 0 ? 'bad' : 'good'}"><b class="num">${info.diff > 0 ? 'Over ' : 'Under '}${money(Math.abs(info.diff))}</b></span>`}</div>` : ''}
       <div class="list">${ex.map((e) => itemRow(e, 'expense')).join('')}${inc.map((e) => itemRow(e, 'income')).join('')}${!ex.length && !inc.length ? '<div class="empty">No entries</div>' : ''}</div>
       <div class="actions"><button class="btn primary" id="dayAdd">+ Expense</button><button class="btn" id="dayInc">+ Income</button></div>`, (body) => {
       bindItems(body);
@@ -1365,6 +1392,7 @@
           <div class="stat"><div class="k">Total vs budget</div><div class="v num ${st.pct > 0 ? 'bad' : 'good'}">${pct(st.pct)}</div></div>
           <div class="stat"><div class="k">Days over</div><div class="v num bad">${st.overDays}</div></div>
           <div class="stat"><div class="k">Days under</div><div class="v num good">${st.underDays}</div></div>
+          ${st.bufDays ? `<div class="stat"><div class="k">Paid by buffer</div><div class="v num" style="color:#ffa94d">${st.bufDays} day${st.bufDays === 1 ? '' : 's'}, ${money(st.bufUsed)}</div></div>` : ''}
         </div>
         <div class="chart-box"><canvas id="c3"></canvas></div>
         <div class="small muted" style="margin-top:8px">Bars above zero = overspent that day's budget. Spent ${money(st.totalSpent)} vs planned ${money(st.totalAllow)} at even pace over ${st.days} days.</div>
