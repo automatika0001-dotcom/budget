@@ -165,20 +165,19 @@
     today = L.todayStr();
     const opts = ledgerOpts();
     ledger = L.buildLedger(state, today, opts);
-    // A buffer still being built when its month ends: what's set aside so far is put aside on that month's last
-    // day (so it doesn't go to savings), and the rest is built in the new month. Done before the month is locked.
+    // A buffer still being built when its month ends: what's under the even pace then (the month's money not
+    // spent) is put aside on that month's last day, so it doesn't go to savings; building goes on in the new month.
+    // Done before the month is locked.
     const bf = state.settings.buffer;
     for (let guard = 0; guard < 24 && bf && bf.on && !bf.waiting && bf.start && ledger.current && bf.start < ledger.current.start; guard++) {
       const per = ledger.periods.find((p) => bf.start >= p.start && bf.start <= p.end);
       if (!per || per.isCurrent || per.locked) { bf.start = ledger.current.start; break; }
       const lg = L.buildLedger(state, per.end, opts);
-      const cp = L.catchupPlan(lg, Object.assign({}, bf, { on: true }), per.end);
-      const t = cp && cp.today;
-      const left = cp && cp.done ? 0 : t ? Math.max(0, L.r2(t.debtBefore + t.spent - (t.holiday ? 0 : t.base))) : cp ? L.num(cp.debt) : L.num(bf.debt); // still to set aside after that last day
-      const put = L.r2(L.num(bf.debt) - left);
-      if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: per.end, amount: put, end: true }]); // after that day: it keeps its budget
-      bf.debt = left; bf.start = L.addDays(per.end, 1);
-      if (left <= 0.004) { bf.on = false; bf.builtOn = per.end; }
+      const need = L.r2(L.num(bf.total) - L.num(bf.carried));
+      const put = Math.min(need, Math.max(0, -L.r2(L.paceGap(lg, per.end, per.end).gap)));
+      if (put > 0.004) { bf.holds = (bf.holds || []).concat([{ date: per.end, amount: L.r2(put), end: true }]); bf.carried = L.r2(L.num(bf.carried) + put); } // after that day: it keeps its budget
+      bf.start = L.addDays(per.end, 1);
+      if (need - put <= 0.004) { bf.on = false; bf.builtOn = per.end; }
       save(); ledger = L.buildLedger(state, today, opts);
     }
     // A finished month is locked 3 days after it ends (late bank bookings): its results never change again.
@@ -363,20 +362,35 @@
     if (cp) cp.auto = true;
     return cp;
   }
+  // ---- buffer ----
+  // Your buffer right now = how far under the even pace this month's spending is (by yesterday): money you didn't
+  // spend that the month still has. While building one, the goal counts that plus what earlier months put aside.
+  const underPace = () => (ledger && ledger.current ? Math.max(0, -L.r2(L.paceGap(ledger, today, L.addDays(today, -1)).gap)) : 0);
+  const bufHave = () => L.r2(L.num(bufCfg().carried) + underPace());
+  // The plan for today: what's still missing to the goal is set aside from today on (limits lowered).
+  function bufferPlan(sideEffects) {
+    const bf = bufCfg();
+    if (!bf.on || bf.waiting) return null;
+    const total = L.num(bf.total || bf.debt), need = L.r2(total - bufHave());
+    if (need <= 0.004) {
+      if (sideEffects) {
+        // built: the money is put aside (not in the daily budget); days over their limit take from it
+        const put = L.r2(total - L.num(bf.carried));
+        bf.on = false; bf.builtOn = today; bf.carried = 0;
+        if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: today, amount: put }]);
+        save(); setTimeout(() => { try { toast('Buffer built: it is put aside and pays for days you go over'); } catch (e) {} }, 0);
+      }
+      return null;
+    }
+    return L.catchupPlan(ledger, adapted(Object.assign({}, bf, { start: today, debt: need })), today);
+  }
   const catchPlanRaw = () => {
     const auto = autoPlan();
     if (auto) return auto; // a buffer waits while catching up
     if (modeOn() !== 'buffer') return null;
     const bf = bufCfg();
     if (bf.waiting) { bf.waiting = false; bf.start = today; bf.began = today; save(); } // catch-up is over: the buffer starts now
-    const bp = L.catchupPlan(ledger, adapted(bf), today);
-    if (bp && bp.done) {
-      // built: the money is put aside (not in the daily budget); days over their limit take from it
-      bf.on = false; bf.builtOn = today;
-      bf.holds = (bf.holds || []).concat([{ date: today, amount: L.r2(L.num(bf.debt || bf.total)) }]); // what's left to put aside (a month end may have put some aside already)
-      save(); setTimeout(() => { try { toast('Buffer built: it is put aside and pays for days you go over'); } catch (e) {} }, 0); return null;
-    }
-    return bp;
+    return bufferPlan(true);
   };
   function withCatchup(ts) {
     const cp = catchPlan();
@@ -408,7 +422,7 @@
     const cp = catchPlan();
     if (!cp || cp.auto) return '';
     const bf = bufCfg(), total = L.num(bf.total || bf.debt);
-    return barHtml('Building buffer', L.r2(Math.max(0, total - cp.missing)), total, 'thin');
+    return barHtml('Building buffer', Math.min(total, bufHave()), total, 'thin');
   }
   // How far ahead of the even pace this pay month's spending was by yesterday (same as the Stats chart).
   // Last month's overspend is counted too: the part of it this month hasn't paid back yet.
@@ -450,10 +464,10 @@
       let after = null;
       if (cp.eta) {
         const per = ledger.current, from = L.addDays(cp.eta, 1);
-        if (per && from <= per.end) { const n = L.budgetDaysBetween(from, per.end, ledger.isHoliday || (() => false)); after = n > 0 ? L.r2(Math.max(0, L.num(cp.availAfter) - total) / n) : null; }
+        if (per && from <= per.end) { const n = L.budgetDaysBetween(from, per.end, ledger.isHoliday || (() => false)); after = n > 0 ? L.r2(Math.max(0, L.num(cp.availAfter) - (total - L.num(bf.carried))) / n) : null; }
         else after = L.typicalDaily(ledger);
       }
-      bu += barHtml('Set aside', L.r2(Math.max(0, total - cp.missing)), total, 'orange') +
+      bu += barHtml('Set aside', Math.min(total, bufHave()), total, 'orange') +
         boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Done at', cp.eta ? `${dShort(cp.eta)}<span class="kv-sub">${days(cp.etaDays)}</span>` : 'never', cp.eta ? '' : 'bad'], after !== null ? ['After', `${money(after)}<span class="kv-sub">a day</span>`] : null]) +
         `<button class="link-btn" id="bfEdit">Change</button>`;
     }
@@ -469,7 +483,7 @@
     };
     const bs = $('#bfOn', v);
     if (bs) bs.onchange = () => {
-      if (bs.checked) { bs.checked = false; openBuffer(ts, false); }
+      if (bs.checked) { bs.checked = false; bufCfg().total > 0 ? openBufferResume(ts) : openBuffer(ts, false); }
       else { bufCfg().on = false; save(); render(); }
     };
     const be = $('#bfEdit', v); if (be) be.onclick = () => openBuffer(ts, true);
@@ -518,6 +532,23 @@
   // Buffer: set an extra amount aside. Amount, days, daily budget while building and the minimum are linked:
   // change any of them and the others follow as you type. With catch-up still running, the buffer waits and is
   // built right after it (the days count from then). Or set the daily budget you want afterwards instead.
+  // Switching the buffer on again: start building toward the same goal, from what you already have.
+  function openBufferResume(ts) {
+    const bf = bufCfg(), total = L.num(bf.total), have = Math.min(total, bufHave());
+    openSheet(`<h3>Start building again?</h3>
+      ${barHtml('Buffer now', have, total, 'orange')}
+      ${boxesHtml([['Goal', money(total)], ['Still to go', money(Math.max(0, total - have))], ['Days', String(bf.days || 14)]])}
+      <div class="actions" style="margin-top:12px"><button class="btn primary block" id="brGo">Start</button></div>
+      <button class="link-btn" id="brSetup">Change the setup</button>`, (b) => {
+      $('#brGo', b).onclick = () => {
+        const n = Math.max(1, L.num(bf.days) || 14);
+        const wait = autoOn() && autoDebt() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004); // catching up: built right after
+        Object.assign(bf, { on: true, waiting: wait, start: today, began: today, target: L.addDays(today, n - 1) });
+        save(); closeSheet(); render(); toast('Building your buffer again');
+      };
+      $('#brSetup', b).onclick = () => openBuffer(ts, false);
+    });
+  }
   function openBuffer(ts, editing) {
     // catching up (automatic): the buffer is built right after. Not while a buffer already put aside pays (catch-up waits then).
     const bf = bufCfg(), cuOn = autoOn() && autoDebt() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004);
@@ -536,11 +567,13 @@
     const queued = s0 > today;
     const cpb = editing && !queued && modeOn() === 'buffer' ? catchPlan() : null;
     const minDef = bf.min > 0 ? bf.min : Math.max(0, Math.floor(L.typicalDaily(ledger) * 0.5));
-    const gDef = cpb ? L.r2(cpb.missing) : bf.on && bf.debt ? bf.debt : '';
+    // what you already have: under the even pace now (plus what earlier months put aside for this buffer)
+    const have = queued ? 0 : L.r2((editing ? L.num(bf.carried) : 0) + underPace());
+    const gDef = bf.total > 0 ? bf.total : '';
     const dDef = cpb && cpb.etaDays ? cpb.etaDays : bf.days || 14;
     const goalMode = editing && bf.goal ? 'daily' : 'amount';
     openSheet(`<h3>Buffer mode</h3>
-      ${queued ? `<div class="row"><span class="label">Starts after catch-up</span><span class="num">${dShort(s0)}</span></div>` : `<div class="row"><span class="label">Today's daily budget</span><span class="num">${money(raw)}</span></div>`}
+      ${queued ? `<div class="row"><span class="label">Starts after catch-up</span><span class="num">${dShort(s0)}</span></div>` : `<div class="row"><span class="label">Today's daily budget</span><span class="num">${money(raw)}</span></div><div class="row"><span class="label">Buffer now (under even pace)</span><span class="num" style="color:#ffa94d">${money(have)}</span></div>`}
       <div class="seg" id="bfSeg" style="margin:10px 0"><button data-g="amount" class="${goalMode === 'amount' ? 'on' : ''}">Amount</button><button data-g="daily" class="${goalMode === 'daily' ? 'on' : ''}">Daily budget goal</button></div>
       <div id="bfAmt"><div class="field"><label>Buffer to set aside, ${SYM}</label><input id="bfG" class="num" inputmode="decimal" value="${gDef}"></div>
         <div class="field"><label>Build it within (days) <span class="muted" id="bfDMin"></span></label><input id="bfDays" class="num" inputmode="numeric" value="${dDef}"></div>
@@ -555,7 +588,13 @@
       <button class="btn primary block" id="bfGo">${editing ? 'Save' : queued ? 'Build it after catch-up' : 'Start building'}</button>`, (b) => {
       let mode = goalMode, B = 0, G = 0, note = '';
       const minNow = () => Math.max(0, L.num($('#bfMin', b).value));
-      const fc = (B0, G0) => (G0 > 0.004 ? L.catchupForecast(ledger, L.catchupTake({ start: s0, days: 1, min: Math.min(minNow(), B0), budget: Math.max(B0, 0.01) }, isHol), G0, s0, avail0, s0) : null);
+      // G0 is the whole buffer; only what you don't have yet needs building
+      const fc = (B0, G0) => {
+        if (!(G0 > 0.004)) return null;
+        const need = G0 - have;
+        if (need <= 0.004) return { date: today, days: 0, after: raw };
+        return L.catchupForecast(ledger, L.catchupTake({ start: s0, days: 1, min: Math.min(minNow(), B0), budget: Math.max(B0, 0.01) }, isHol), need, s0, avail0, s0);
+      };
       const top = Math.max(raw, L.typicalDaily(ledger), avail0 / Math.max(1, L.budgetDaysBetween(s0, (ledger.current || {}).end || s0, isHol)));
       const put = (id, v) => { const el = $(id, b); if (el && document.activeElement !== el) el.value = v; };
       const out = (f) => {
@@ -620,7 +659,7 @@
         if (mode === 'amount' && last !== 'bud' && lo && n < lo) { $('#bfDays', b).value = lo; fromDays(); return; }
         const f = fc(B, G); if (!f || !(G > 0)) return;
         const began = editing && bf.began && !queued ? bf.began : s0;
-        state.settings.buffer = { v: 2, on: true, start: s0, began, days: f.days, target: f.date, min: L.r2(minNow()), budget: L.r2(B), debt: L.r2(G), total: L.r2(editing && bf.total > 0 ? Math.max(bf.total, G) : G), goal: mode === 'daily' ? L.num($('#bfT', b).value) : null, waiting: queued };
+        state.settings.buffer = { v: 2, on: true, start: s0, began, days: Math.max(1, f.days), target: f.date, min: L.r2(minNow()), budget: L.r2(B), debt: L.r2(Math.max(0, G - have)), total: L.r2(G), carried: editing ? L.num(bf.carried) : 0, goal: mode === 'daily' ? L.num($('#bfT', b).value) : null, waiting: queued, holds: bf.holds || [] };
         save(); closeSheet(); render(); toast(queued ? 'Buffer will be built after catch-up' : editing ? 'Buffer updated' : 'Building a buffer');
       };
     });
@@ -836,7 +875,7 @@
       for (let d = from; d < keepT; d = L.addDays(d, 1)) {
         today = d; ledger = L.buildLedger(state, d, ledgerOpts());
         let cp = autoPlan();
-        if (!cp && bufCfg().on && !bufCfg().waiting && bufCfg().start && bufCfg().start <= d) cp = L.catchupPlan(ledger, adapted(bufCfg()), d);
+        if (!cp && bufCfg().on && !bufCfg().waiting && bufCfg().began && bufCfg().began <= d) cp = bufferPlan(false);
         if (cp && cp.today && !cp.done && !cp.today.holiday) map[d] = cp.today.limit;
       }
     } catch (e) { console.warn(e); } finally { ledger = keepL; today = keepT; }
@@ -1414,7 +1453,11 @@
         <span class="lbl">${label}</span>
         <button class="icon-btn" id="stNext" ${ui.statsOffset >= 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>
       ${ledger.statsFrom > from ? `<div class="small muted" style="text-align:center">Statistics count from ${dLong(ledger.statsFrom)}</div>` : ''}
-      <div class="card"><h2>Spending over time</h2><div class="chart-box"><canvas id="c1"></canvas></div></div>
+      <div class="card"><h2>Spending over time</h2><div class="chart-box"><canvas id="c1"></canvas></div>
+        ${(() => { // your buffer right now: under the even pace, and any buffer put aside
+          const up = underPace(), held = L.num(ledger.bufferLeft);
+          return boxesHtml([['Buffer now', `${money(up)}<span class="kv-sub">under even pace</span>`, up > 0.004 ? 'orange' : ''], held > 0.004 ? ['Put aside', money(held), 'orange'] : null]);
+        })()}</div>
       <div class="card"><h2>Where the money went</h2>
         ${places.length ? `<div class="chart-box pie"><canvas id="c2"></canvas></div>
         <div class="list" style="margin-top:10px">${places.map((p, i) => `<div class="row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${placeColor(p, i)};margin-right:8px"></i>${esc(p.name)}${p.other ? ` <span class="muted small">(${p.count} shops under 1%)</span>` : ''}</span><span class="num">${money(p.total)} <span class="muted small">${((p.total / placeTotal) * 100).toFixed(0)}%</span></span></div>`).join('')}</div>`

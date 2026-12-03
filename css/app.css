@@ -343,3 +343,4 @@ a.btn.primary { color: var(--accent-ink); }
 .kv-v.bad { color: var(--bad); }
 .kv-note { font-size: 12px; color: var(--muted); margin: 4px 0 0; }
 .link-btn { background: none; border: 0; padding: 4px 0; color: var(--accent); font: inherit; font-size: 12px; font-weight: 600; cursor: pointer; }
+.kv-v.orange { color: #ffa94d; }
