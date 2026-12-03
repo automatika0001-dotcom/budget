@@ -519,7 +519,8 @@
   // change any of them and the others follow as you type. With catch-up still running, the buffer waits and is
   // built right after it (the days count from then). Or set the daily budget you want afterwards instead.
   function openBuffer(ts, editing) {
-    const bf = bufCfg(), cuOn = autoOn() && autoDebt() > 0.004; // catching up (automatic): the buffer is built right after
+    // catching up (automatic): the buffer is built right after. Not while a buffer already put aside pays (catch-up waits then).
+    const bf = bufCfg(), cuOn = autoOn() && autoDebt() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004);
     const raw = ts.rawAllowance !== undefined ? ts.rawAllowance : ts.dailyAllowance;
     const isHol = ledger.isHoliday || (() => false);
     // where building starts: today, or the day after catch-up ends
