@@ -300,18 +300,7 @@
   // budget is worked out again as the highest one that still finishes by that day; at the minimum budget it
   // can't go lower, so the finishing day moves later instead. Money coming in lets the budget go back up.
   let planMemo = null;
-  function adapted(cfg) {
-    if (!cfg || !cfg.on || !cfg.target) return cfg;
-    const min = Math.max(0, L.num(cfg.min));
-    const tryB = (B) => L.catchupPlan(ledger, Object.assign({}, cfg, { budget: B, min: Math.min(min, B) }), today);
-    const ok = (B) => { const p = tryB(B); return !!(p && (p.done || (p.eta && p.eta <= cfg.target))); };
-    if (!ok(min)) return Object.assign({}, cfg, { budget: min });
-    const ts0 = L.todayStatus(ledger, today);
-    let lo = min, hi = Math.max(min, ts0.dailyAllowance || 0, L.typicalDaily(ledger));
-    if (ok(hi)) return Object.assign({}, cfg, { budget: hi });
-    for (let k = 0; k < 22; k++) { const mid = (lo + hi) / 2; if (ok(mid)) lo = mid; else hi = mid; }
-    return Object.assign({}, cfg, { budget: Math.floor(lo * 100) / 100 });
-  }
+
   const catchPlan = () => {
     const key = `${modeOn()}|${autoOn()}|${L.num(state.settings.minDaily)}|${JSON.stringify(state.settings.overspendWaive || null)}`;
     if (planMemo && planMemo.ledger === ledger && planMemo.key === key && planMemo.today === today) return planMemo.cp;
@@ -319,15 +308,7 @@
     planMemo = { ledger, key, today, cp };
     return cp;
   };
-  // Buffer turned on while still catching up waits its turn: it starts the day catch-up ends.
-  function bufferAfter(cp) {
-    const bf = bufCfg();
-    if (!bf.on || !cp || !cp.eta || cp.availAfter === null || cp.availAfter === undefined) return null;
-    const s0 = L.addDays(cp.eta, 1), isHol = ledger.isHoliday || (() => false);
-    const take = L.catchupTake({ start: s0, days: 1, min: Math.min(L.num(bf.min), L.num(bf.budget) || 0), budget: Math.max(L.num(bf.budget), 0.01) }, isHol);
-    const f = L.catchupForecast(ledger, take, L.num(bf.debt), s0, cp.availAfter, today);
-    return f && f.date ? Object.assign({ from: s0 }, f) : null;
-  }
+
   // ---- automatic catch-up ----
   // Whenever spending is behind the even pace (this month, plus last month's overspend not paid back yet), every
   // budget day gets the same budget, your minimum daily budget (Settings), until it's paid back; the number of
@@ -382,14 +363,41 @@
       }
       return null;
     }
-    return L.catchupPlan(ledger, adapted(Object.assign({}, bf, { start: today, debt: need })), today);
+    // Like catch-up: measured against the even pace and worked out again every day, live. Today's budget is the
+    // even pace minus what's still missing spread over the days left to the goal date, never under the minimum
+    // (then it takes longer). Going over today makes what's missing bigger, so tomorrow's budget drops.
+    const isHol = ledger.isHoliday || (() => false);
+    const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || L.typicalDaily(ledger);
+    const min = Math.max(0, L.num(bf.min));
+    const goalDate = bf.target && bf.target >= today ? bf.target : today;
+    const limitFor = (date, raw, missing) => {
+      if (isHol(date) || missing <= 0.004) return raw;
+      const n = Math.max(1, L.budgetDaysBetween(date, goalDate >= date ? goalDate : date, isHol));
+      return L.r2(Math.min(raw, Math.max(min, rate - missing / n)));
+    };
+    const t0 = L.daysInRange(ledger, today, today, today)[0];
+    if (!t0) return null;
+    const raw = t0.allow, hol = !!t0.holiday, limit = hol ? 0 : limitFor(today, raw, need);
+    const used = Math.max(t0.spent, limit);
+    const missing = hol ? L.r2(need + t0.spent) : L.r2(Math.max(0, need - (rate - used)));
+    // when it's done: at the goal date if the budget isn't stuck at the minimum, else how long the minimum takes
+    const perDay = Math.max(0, rate - Math.max(min, limit));
+    let eta = null, etaDays = null;
+    if (missing <= 0.004) { eta = today; etaDays = 1; }
+    else if (limit > min + 0.004 && goalDate > today) { eta = goalDate; etaDays = L.diffDays(today, goalDate) + 1; }
+    else if (rate - min > 0.004) { const k = Math.ceil(missing / (rate - min) - 1e-9); etaDays = k + 1; eta = L.addDays(today, k); }
+    return {
+      today: { raw, take: L.r2(raw - limit), limit, debtBefore: need, spent: t0.spent, holiday: hol },
+      missing, eta, etaDays, rate, perDay, after: L.r2(rate), done: false,
+      nextLimit: (date, nextRaw) => limitFor(date, nextRaw, missing),
+    };
   }
   const catchPlanRaw = () => {
     const auto = autoPlan();
     if (auto) return auto; // a buffer waits while catching up
     if (modeOn() !== 'buffer') return null;
     const bf = bufCfg();
-    if (bf.waiting) { bf.waiting = false; bf.start = today; bf.began = today; save(); } // catch-up is over: the buffer starts now
+    if (bf.waiting) { bf.waiting = false; bf.start = today; bf.began = today; bf.target = L.addDays(today, Math.max(1, L.num(bf.days) || 14) - 1); save(); } // catch-up is over: the buffer starts now
     return bufferPlan(true);
   };
   function withCatchup(ts) {
@@ -461,12 +469,7 @@
     if (modeOn() === 'buffer' && cp) {
       const total = L.num(bf.total || bf.debt);
       // after it's built the buffer is put aside, so the daily budget after leaves it out
-      let after = null;
-      if (cp.eta) {
-        const per = ledger.current, from = L.addDays(cp.eta, 1);
-        if (per && from <= per.end) { const n = L.budgetDaysBetween(from, per.end, ledger.isHoliday || (() => false)); after = n > 0 ? L.r2(Math.max(0, L.num(cp.availAfter) - (total - L.num(bf.carried))) / n) : null; }
-        else after = L.typicalDaily(ledger);
-      }
+      const after = cp.eta ? cp.after : null; // back to the even pace (the buffer is put aside, not in it)
       bu += barHtml('Set aside', Math.min(total, bufHave()), total, 'orange') +
         boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Done at', cp.eta ? `${dShort(cp.eta)}<span class="kv-sub">${days(cp.etaDays)}</span>` : 'never', cp.eta ? '' : 'bad'], after !== null ? ['After', `${money(after)}<span class="kv-sub">a day</span>`] : null]) +
         `<button class="link-btn" id="bfEdit">Change</button>`;
@@ -549,117 +552,49 @@
       $('#brSetup', b).onclick = () => openBuffer(ts, false);
     });
   }
+  // Set up a buffer: the goal, and either the days or the daily budget while building (the other follows as you
+  // type), never under the minimum. Same model as the live plan: each day sets aside the even pace minus that
+  // day's budget, so days = still to go / (even pace - budget).
   function openBuffer(ts, editing) {
-    // catching up (automatic): the buffer is built right after. Not while a buffer already put aside pays (catch-up waits then).
-    const bf = bufCfg(), cuOn = autoOn() && autoDebt() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004);
-    const raw = ts.rawAllowance !== undefined ? ts.rawAllowance : ts.dailyAllowance;
-    const isHol = ledger.isHoliday || (() => false);
-    // where building starts: today, or the day after catch-up ends
-    let s0 = today, avail0;
+    const bf = bufCfg(), isHol = ledger.isHoliday || (() => false);
+    // catching up (automatic): the buffer starts right after. Not while a buffer already put aside pays (catch-up waits then).
+    const cuOn = autoOn() && autoDebt() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004);
     const cpc = cuOn ? catchPlan() : null;
-    if (cuOn) {
-      if (!cpc || !cpc.eta || cpc.availAfter === null || cpc.availAfter === undefined) { openSheet('<h3>Buffer mode</h3><p class="small muted">Catch-up can\'t finish at its minimum, so a buffer can\'t be planned after it yet.</p><button class="btn primary block" id="bfOk">OK</button>', (b) => { $('#bfOk', b).onclick = closeSheet; }); return; }
-      s0 = L.addDays(cpc.eta, 1); avail0 = cpc.availAfter;
-    } else {
-      const day0 = L.daysInRange(ledger, today, today, today)[0];
-      avail0 = day0 && day0.pool !== undefined ? day0.pool - day0.before : raw * Math.max(1, ts.budgetDaysLeft || 1);
-    }
-    const queued = s0 > today;
-    const cpb = editing && !queued && modeOn() === 'buffer' ? catchPlan() : null;
-    const minDef = bf.min > 0 ? bf.min : Math.max(0, Math.floor(L.typicalDaily(ledger) * 0.5));
-    // what you already have: under the even pace now (plus what earlier months put aside for this buffer)
+    const s0 = cuOn && cpc && cpc.eta ? L.addDays(cpc.eta, 1) : today, queued = s0 > today;
+    const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || L.typicalDaily(ledger);
     const have = queued ? 0 : L.r2((editing ? L.num(bf.carried) : 0) + underPace());
+    const minDef = bf.min > 0 ? bf.min : Math.max(0, Math.floor(L.typicalDaily(ledger) * 0.5));
     const gDef = bf.total > 0 ? bf.total : '';
-    const dDef = cpb && cpb.etaDays ? cpb.etaDays : bf.days || 14;
-    const goalMode = editing && bf.goal ? 'daily' : 'amount';
-    openSheet(`<h3>Buffer mode</h3>
-      ${queued ? `<div class="row"><span class="label">Starts after catch-up</span><span class="num">${dShort(s0)}</span></div>` : `<div class="row"><span class="label">Today's daily budget</span><span class="num">${money(raw)}</span></div><div class="row"><span class="label">Buffer now (under even pace)</span><span class="num" style="color:#ffa94d">${money(have)}</span></div>`}
-      <div class="seg" id="bfSeg" style="margin:10px 0"><button data-g="amount" class="${goalMode === 'amount' ? 'on' : ''}">Amount</button><button data-g="daily" class="${goalMode === 'daily' ? 'on' : ''}">Daily budget goal</button></div>
-      <div id="bfAmt"><div class="field"><label>Buffer to set aside, ${SYM}</label><input id="bfG" class="num" inputmode="decimal" value="${gDef}"></div>
-        <div class="field"><label>Build it within (days) <span class="muted" id="bfDMin"></span></label><input id="bfDays" class="num" inputmode="numeric" value="${dDef}"></div>
-        <div class="field"><label>Daily budget while building, ${SYM}</label><input id="bfBud" class="num" inputmode="decimal"></div></div>
-      <div id="bfDaily" hidden><div class="field"><label>Daily budget I want after, ${SYM}</label><input id="bfT" class="num" inputmode="decimal" value="${bf.goal || ''}"></div></div>
-      <div class="field"><label>Minimum, ${SYM} a day (never less)</label><input id="bfMin" class="num" inputmode="decimal" value="${minDef}"></div>
-      <div class="card" style="margin:0 0 12px">
-        <div class="row"><span class="label">Buffer</span><b class="num" id="bfGOut"></b></div>
-        <div class="row"><span class="label">Built in</span><b class="num" id="bfEta"></b></div>
-        ${queued ? '<div class="row"><span class="label">From today</span><b class="num" id="bfEta2"></b></div>' : ''}
-        <div class="row"><span class="label">Then a day</span><b class="num" id="bfAfter"></b></div></div>
+    const dDef = bf.days || 14;
+    openSheet(`<h3>Buffer</h3>
+      ${barHtml('Buffer now', Math.min(have, L.num(gDef) || have), L.num(gDef) || have, 'orange')}
+      ${boxesHtml([['Even pace', `${money(rate)}<span class="kv-sub">a day</span>`], queued ? ['Starts', dShort(s0)] : null])}
+      <div class="field"><label>Buffer goal, ${SYM}</label><input id="bfG" class="num" inputmode="decimal" value="${gDef}"></div>
+      <div class="field"><label>Days to build it</label><input id="bfDays" class="num" inputmode="numeric" value="${dDef}"><div class="hint" id="bfHint"></div></div>
+      <div class="field"><label>Daily budget while building, ${SYM}</label><input id="bfBud" class="num" inputmode="decimal"></div>
+      <div class="field"><label>Minimum, ${SYM} a day</label><input id="bfMin" class="num" inputmode="decimal" value="${minDef}"></div>
       <button class="btn primary block" id="bfGo">${editing ? 'Save' : queued ? 'Build it after catch-up' : 'Start building'}</button>`, (b) => {
-      let mode = goalMode, B = 0, G = 0, note = '';
-      const minNow = () => Math.max(0, L.num($('#bfMin', b).value));
-      // G0 is the whole buffer; only what you don't have yet needs building
-      const fc = (B0, G0) => {
-        if (!(G0 > 0.004)) return null;
-        const need = G0 - have;
-        if (need <= 0.004) return { date: today, days: 0, after: raw };
-        return L.catchupForecast(ledger, L.catchupTake({ start: s0, days: 1, min: Math.min(minNow(), B0), budget: Math.max(B0, 0.01) }, isHol), need, s0, avail0, s0);
+      const gi = $('#bfG', b), di = $('#bfDays', b), bi = $('#bfBud', b), mi = $('#bfMin', b), hint = $('#bfHint', b), go = $('#bfGo', b);
+      const need = () => Math.max(0, L.r2(L.num(gi.value) - have));
+      const minNow = () => Math.max(0, L.num(mi.value));
+      const fewest = () => (rate - minNow() > 0.004 ? Math.max(1, Math.ceil(need() / (rate - minNow()) - 1e-9)) : null);
+      const budFor = (n) => L.r2(Math.max(minNow(), rate - need() / Math.max(1, n)));
+      const daysFor = (B) => (rate - B > 0.004 ? Math.max(1, Math.ceil(need() / (rate - B) - 1e-9)) : null);
+      const check = () => {
+        const n = parseInt(di.value, 10) || 0, lo = fewest(), B = L.num(bi.value), G = L.num(gi.value);
+        const badDays = need() > 0.004 && (!lo || n < lo), badBud = need() > 0.004 && B >= rate;
+        di.classList.toggle('bad-input', badDays); bi.classList.toggle('bad-input', badBud);
+        hint.textContent = !(G > 0) ? '' : need() <= 0.004 ? 'You already have it: it is put aside right away' : lo ? `Fewest days: ${lo}` : 'Lower the minimum: it is at the even pace';
+        go.disabled = !(G > 0) || badDays || badBud;
       };
-      const top = Math.max(raw, L.typicalDaily(ledger), avail0 / Math.max(1, L.budgetDaysBetween(s0, (ledger.current || {}).end || s0, isHol)));
-      const put = (id, v) => { const el = $(id, b); if (el && document.activeElement !== el) el.value = v; };
-      const out = (f) => {
-        $('#bfGOut', b).textContent = G > 0.004 ? money(G) : '';
-        if (!f) { $('#bfEta', b).textContent = G > 0.004 ? 'Never at this budget' : ''; $('#bfEta', b).className = 'num bad'; if ($('#bfEta2', b)) $('#bfEta2', b).textContent = ''; $('#bfAfter', b).textContent = ''; $('#bfGo', b).disabled = true; return; }
-        $('#bfEta', b).textContent = `${f.days} day${f.days === 1 ? '' : 's'} · ${dShort(f.date)}${note}`; $('#bfEta', b).className = note ? 'num bad' : 'num';
-        if ($('#bfEta2', b)) { const n2 = L.diffDays(today, f.date) + 1; $('#bfEta2', b).textContent = `${n2} day${n2 === 1 ? '' : 's'}`; }
-        $('#bfAfter', b).textContent = money(f.after); $('#bfGo', b).disabled = false;
-      };
-      // highest budget that builds G within n days, never under the minimum
-      const budgetFor = (n) => {
-        const m = minNow(), fast = fc(m, G);
-        if (!fast || fast.days > n) return { B: m, f: fast, slow: !!fast };
-        let lo = m, hi = Math.max(m, top);
-        for (let k = 0; k < 30; k++) { const mid = (lo + hi) / 2, f = fc(mid, G); if (f && f.days <= n) lo = mid; else hi = mid; }
-        const Bb = Math.floor(lo * 100) / 100; return { B: Bb, f: fc(Bb, G), slow: false };
-      };
-      const fewest = () => { const f = G > 0.004 ? fc(minNow(), G) : null; $('#bfDMin', b).textContent = f ? `at least ${f.days}` : ''; return f ? f.days : null; };
-      const fromDays = () => {
-        G = L.num($('#bfG', b).value); $('#bfDays', b).classList.remove('bad-input');
-        if (!(G > 0)) { fewest(); out(null); return; }
-        const n = Math.max(1, parseInt($('#bfDays', b).value, 10) || 1), lowest = fewest();
-        if (lowest && n < lowest) { // can't be built that fast even on the minimum
-          $('#bfDays', b).classList.add('bad-input'); B = minNow(); put('#bfBud', L.r2(B));
-          $('#bfGOut', b).textContent = money(G); $('#bfEta', b).textContent = `At least ${lowest} days at your minimum`; $('#bfEta', b).className = 'num bad';
-          if ($('#bfEta2', b)) $('#bfEta2', b).textContent = ''; $('#bfAfter', b).textContent = ''; $('#bfGo', b).disabled = true; return;
-        }
-        const r = budgetFor(n);
-        B = r.B; note = '';
-        put('#bfBud', L.r2(B)); out(r.f);
-      };
-      const fromBudget = () => {
-        G = L.num($('#bfG', b).value); const v = L.num($('#bfBud', b).value); if (!(G > 0) || !(v > 0)) { out(null); return; }
-        fewest(); $('#bfDays', b).classList.remove('bad-input');
-        const m = minNow(); B = Math.max(v, m); note = v < m ? ` (not under your minimum ${money(m)})` : '';
-        const f = fc(B, G); if (f) put('#bfDays', f.days); out(f);
-      };
-      const fromMin = () => (last === 'bud' ? fromBudget() : fromDays()); // the minimum only limits
-      // Daily budget goal: the smallest buffer that, built at your minimum, lifts the daily budget to it.
-      const fromGoal = () => {
-        const T = L.num($('#bfT', b).value); B = minNow(); note = '';
-        if (!(T > 0)) { G = 0; out(null); return; }
-        let lo = 0.01, hi = Math.max(1, avail0), best = null;
-        const fh = fc(B, hi);
-        if (!(fh && fh.after >= T)) { G = 0; $('#bfGOut', b).textContent = ''; $('#bfEta', b).textContent = `${money(T)} a day can't be reached this month`; $('#bfEta', b).className = 'num bad'; $('#bfAfter', b).textContent = ''; $('#bfGo', b).disabled = true; return; }
-        for (let k = 0; k < 40; k++) { const mid = (lo + hi) / 2, f = fc(B, mid); if (f && f.after >= T) { hi = mid; best = f; } else lo = mid; }
-        G = Math.ceil(hi * 100) / 100; out(best || fc(B, G));
-      };
-      let last = 'days';
-      const calc = () => (mode === 'daily' ? fromGoal() : last === 'bud' ? fromBudget() : fromDays());
-      const setMode = (m) => { mode = m; $('#bfAmt', b).hidden = m !== 'amount'; $('#bfDaily', b).hidden = m !== 'daily'; $$('#bfSeg button', b).forEach((x) => x.classList.toggle('on', x.dataset.g === m)); calc(); };
-      $$('#bfSeg button', b).forEach((x) => (x.onclick = () => setMode(x.dataset.g)));
-      $('#bfG', b).oninput = calc;
-      $('#bfDays', b).oninput = () => { last = 'days'; fromDays(); };
-      $('#bfBud', b).oninput = () => { last = 'bud'; fromBudget(); };
-      $('#bfMin', b).oninput = () => (mode === 'daily' ? fromGoal() : fromMin());
-      $('#bfT', b).oninput = fromGoal;
-      $('#bfDays', b).onblur = () => { const lo = fewest(), n = parseInt($('#bfDays', b).value, 10) || 0; if (lo && n < lo) { $('#bfDays', b).value = lo; fromDays(); } };
-      setMode(mode);
-      $('#bfGo', b).onclick = () => {
-        const lo = fewest(), n = parseInt($('#bfDays', b).value, 10) || 0;
-        if (mode === 'amount' && last !== 'bud' && lo && n < lo) { $('#bfDays', b).value = lo; fromDays(); return; }
-        const f = fc(B, G); if (!f || !(G > 0)) return;
-        const began = editing && bf.began && !queued ? bf.began : s0;
-        state.settings.buffer = { v: 2, on: true, start: s0, began, days: Math.max(1, f.days), target: f.date, min: L.r2(minNow()), budget: L.r2(B), debt: L.r2(Math.max(0, G - have)), total: L.r2(G), carried: editing ? L.num(bf.carried) : 0, goal: mode === 'daily' ? L.num($('#bfT', b).value) : null, waiting: queued, holds: bf.holds || [] };
+      const fromDays = () => { const n = parseInt(di.value, 10) || 0; if (n >= 1) bi.value = budFor(Math.max(n, fewest() || n)); check(); };
+      const fromBud = () => { const n = daysFor(Math.max(minNow(), L.num(bi.value))); di.value = n || ''; check(); };
+      gi.oninput = fromDays; di.oninput = fromDays; bi.oninput = fromBud; mi.oninput = fromDays;
+      fromDays();
+      go.onclick = () => {
+        const G = L.num(gi.value), n = Math.max(1, parseInt(di.value, 10) || 1);
+        state.settings.buffer = { v: 3, on: true, start: s0, began: editing && bf.began && !queued ? bf.began : s0, days: n, target: L.addDays(s0, n - 1),
+          min: L.r2(minNow()), budget: L.num(bi.value), debt: L.r2(need()), total: L.r2(G), carried: editing ? L.num(bf.carried) : 0, waiting: queued, holds: bf.holds || [] };
         save(); closeSheet(); render(); toast(queued ? 'Buffer will be built after catch-up' : editing ? 'Buffer updated' : 'Building a buffer');
       };
     });
