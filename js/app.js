@@ -2668,7 +2668,7 @@
   }
   function findSettingsHtml() {
     if (!AB() || !isOwner()) return '';
-    if (!findNative()) return `<h3 style="margin-top:22px">Find my phone</h3><div class="banner">Install the new APK (1.3) once to turn this on. Later APK updates are offered by a notification.</div>`;
+    if (!findNative()) return `<h3 style="margin-top:22px">Find my phone</h3><div class="banner">Install the new APK (1.4) once to turn this on. Later APK updates are offered by a notification.</div>`;
     let st = {};
     try { st = JSON.parse(AB().findStatus()); } catch (e) {}
     const host = (() => { try { return new URL(bridgeUrl()).host; } catch (e) { return ''; } })();
