@@ -422,9 +422,9 @@ async function plaidTransactions(env, u, body, json) {
 }
 
 // ================= find my phone =================
-// The page (find.<domain> or /find) asks for the PIN (secret FIND_PIN), then Start / Stop. Start is pushed to the
-// phone (Firebase, if FCM_SA is set) and also kept in storage, where the phone looks every ~30 s as a backup.
-// The phone tells back when it rings and when it was stopped on the phone.
+// The page (find.<domain> or /find) asks for the PIN (secret FIND_PIN), then Start / Stop. Both are pushed to the
+// phone (Firebase, secret FCM_SA): the phone never asks by itself. The phone tells back when it rings and when
+// it was stopped on the phone.
 async function findRoute(req, env, url, path) {
   const sub = path.replace(/^\/find/, '') || '/';
   const j = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
@@ -433,10 +433,9 @@ async function findRoute(req, env, url, path) {
   const state = async () => JSON.parse((await env.STORE.get('find')) || '{}');
   const put = (o) => env.STORE.put('find', JSON.stringify(o));
   // ---- the phone (owner password) ----
-  if (sub === '/poll' || sub === '/ack' || sub === '/stopped' || sub === '/register') {
+  if (sub === '/ack' || sub === '/stopped' || sub === '/register') {
     const u = await who(req, env);
     if (!u || !u.owner) return j({ error: 'Not authorised' }, 401);
-    if (sub === '/poll') { const st = await state(); return j({ ring: !!st.ring, id: st.id || '' }); }
     let body = {};
     try { body = await req.json(); } catch (_) {}
     if (sub === '/register') {
@@ -453,6 +452,7 @@ async function findRoute(req, env, url, path) {
   // ---- the page (PIN) ----
   if (req.method !== 'POST' || !['/start', '/stop', '/status'].includes(sub)) return j({ error: 'Not found' }, 404);
   if (!env.FIND_PIN) return j({ error: 'Find my phone is not set up: add the FIND_PIN secret to the Worker.' }, 500);
+  if (!env.FCM_SA && sub !== '/status') return j({ error: 'Find my phone is not set up: add the FCM_SA secret (Firebase key) to the Worker.' }, 500);
   const ip = req.headers.get('cf-connecting-ip') || 'x';
   const failKey = 'find:fail:' + ip;
   const fails = parseInt((await env.STORE.get(failKey)) || '0', 10);

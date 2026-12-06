@@ -30,8 +30,9 @@ import java.nio.charset.StandardCharsets;
 /**
  * Find my phone, plus the app's own update check. Both work while the app is closed.
  *
- * Start reaches the phone by push (Firebase high priority), which Android delivers right away even after hours
- * of lying still. As a backup, every ~30 s while the phone is awake an alarm asks the Worker (one small GET).
+ * Start reaches the phone only by push (Firebase high priority), which Android delivers right away even after
+ * hours of lying still. The phone never asks the Worker by itself: the only regular wake-up is every 6 hours,
+ * to look for an app update and keep the push address fresh.
  * Ringing uses the alarm sound at full volume, so it is heard with the phone on silent too; Do Not Disturb
  * is turned off while it rings (the payment listener is allowed to do that) and everything is put back after.
  * Stop: the button in the notification, opening the app, or Stop on the page.
@@ -40,8 +41,8 @@ final class PhoneFinder {
     static final String PREFS = "finder";
     static final String ACTION_POLL = "lv.budzets.app.FIND_POLL";
     static final String ACTION_STOP = "lv.budzets.app.FIND_STOP";
-    private static final long POLL_MS = 30_000L;
-    private static final long UPDATE_EVERY_MS = 6 * 60 * 60 * 1000L;
+    private static final long CHECK_MS = 6 * 60 * 60 * 1000L; // app update + push address, nothing else
+    private static final long UPDATE_EVERY_MS = CHECK_MS - 10 * 60 * 1000L;
     private static final long MAX_RING_MS = 10 * 60 * 1000L;
     private static final String CH_FIND = "find";
     private static final String CH_UPDATE = "update";
@@ -52,7 +53,6 @@ final class PhoneFinder {
     private static PowerManager.WakeLock ringLock;
     private static int savedAlarmVolume = -1;
     private static int savedFilter = -1;
-    private static long ringStarted;
 
     private PhoneFinder() {}
 
@@ -86,29 +86,18 @@ final class PhoneFinder {
         }
     }
 
-    /** One check: the find state, and now and then the app update. Runs off the main thread. */
+    /** The 6-hourly check: app update, and the push address once a day. Runs off the main thread. */
     static void pollNow(Context c) {
         PowerManager pm = (PowerManager) c.getSystemService(Context.POWER_SERVICE);
-        PowerManager.WakeLock wl = pm == null ? null : pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cbudget:find-poll");
+        PowerManager.WakeLock wl = pm == null ? null : pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cbudget:check");
         try {
             if (wl != null) wl.acquire(20_000L);
-            if (configured(c)) {
-                SharedPreferences p = prefs(c);
-                JSONObject r = http("GET", p.getString("url", "") + "/find/poll", p.getString("token", ""), null);
-                if (r != null) {
-                    boolean ring = r.optBoolean("ring", false);
-                    String id = r.optString("id", "");
-                    if (ring && !isRinging() && !id.equals(p.getString("stoppedId", ""))) start(c, id);
-                    else if (!ring && isRinging()) stop(c, false);
-                }
-            }
-            if (isRinging() && SystemClock.elapsedRealtime() - ringStarted > MAX_RING_MS) stop(c, true);
             checkUpdate(c);
             if (System.currentTimeMillis() - prefs(c).getLong("fcmAt", 0) > 24 * 60 * 60 * 1000L) registerPush(c);
         } catch (Exception ignored) {
         } finally {
             if (wl != null && wl.isHeld()) wl.release();
-            schedule(c, isRinging() ? 10_000L : POLL_MS);
+            schedule(c, CHECK_MS);
         }
     }
 
@@ -154,7 +143,6 @@ final class PhoneFinder {
             mp.prepare();
             mp.start();
             player = mp;
-            ringStarted = SystemClock.elapsedRealtime();
             PowerManager pm = (PowerManager) app.getSystemService(Context.POWER_SERVICE);
             if (pm != null) {
                 ringLock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "cbudget:find-ring");
@@ -162,6 +150,11 @@ final class PhoneFinder {
             }
             vibrate(app, true);
             if (postNote) showRingNote(app);
+            // never rings longer than 10 minutes
+            final String capId = id;
+            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() -> {
+                if (isRinging() && capId != null && capId.equals(prefs(app).getString("ringId", ""))) stop(app, true);
+            }, MAX_RING_MS);
             final String rid = id;
             new Thread(() -> report(app, "/find/ack", rid)).start();
         } catch (Exception e) {
