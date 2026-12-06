@@ -177,8 +177,21 @@
       const put = Math.min(need, Math.max(0, -L.r2(L.paceGap(lg, per.end, per.end).gap)));
       if (put > 0.004) { bf.holds = (bf.holds || []).concat([{ date: per.end, amount: L.r2(put), end: true }]); bf.carried = L.r2(L.num(bf.carried) + put); } // after that day: it keeps its budget
       bf.start = L.addDays(per.end, 1);
-      if (need - put <= 0.004) { bf.on = false; bf.builtOn = per.end; }
+      if (need - put <= 0.004) { bf.on = false; bf.builtOn = per.end; bf.keep = true; bf.refilledTo = per.end; }
       save(); ledger = L.buildLedger(state, today, opts);
+    }
+    // A built buffer is kept full: what's left when a month ends tops it back up to its goal first, and only the
+    // rest goes to savings. Put aside after that month's last day (the day keeps its budget), before it's locked.
+    if (bf && bf.keep && !bf.on && L.num(bf.total) > 0) {
+      for (const per of ledger.periods) {
+        if (per.isCurrent || per.locked || per.end <= (bf.refilledTo || '') || (bf.builtOn && per.end < bf.builtOn)) continue;
+        const lg = L.buildLedger(state, per.end, opts);
+        const room = L.r2(L.num(bf.total) - L.num(lg.bufferLeft)), left = L.num(lg.current && lg.current.leftover);
+        const put = Math.min(room, Math.max(0, left));
+        if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: per.end, amount: L.r2(put), end: true }]);
+        bf.refilledTo = per.end;
+        save(); ledger = L.buildLedger(state, today, opts);
+      }
     }
     // A finished month is locked 3 days after it ends (late bank bookings): its results never change again.
     const locks = L.monthsToLock(ledger, today, 3);
@@ -374,7 +387,7 @@
       if (sideEffects) {
         // built: the money is put aside (not in the daily budget); days over their limit take from it
         const put = L.r2(total - L.num(bf.carried));
-        bf.on = false; bf.builtOn = today; bf.carried = 0;
+        bf.on = false; bf.builtOn = today; bf.carried = 0; bf.keep = true; // kept topped up from month ends
         if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: today, amount: put, end: true }]); // after today: today keeps its budget
         save(); setTimeout(() => { try { toast('Buffer built: it is put aside and pays for days you go over'); } catch (e) {} }, 0);
       }
@@ -512,7 +525,7 @@
     if (bb) bb.onclick = () => {
       const left = L.num(ledger.bufferLeft); if (!(left > 0)) return;
       if (!confirm(`Give ${money(left)} back to this month's budget?`)) return;
-      const bf = bufCfg(); bf.holds = (bf.holds || []).concat([{ date: today, amount: -L.r2(left) }]);
+      const bf = bufCfg(); bf.holds = (bf.holds || []).concat([{ date: today, amount: -L.r2(left) }]); bf.keep = false; // given back: no more topping up
       save(); render(); toast(`${money(left)} back in your budget`);
     };
   }
