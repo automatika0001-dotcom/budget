@@ -199,7 +199,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public int nativeVersion() {
-            return 4;
+            return 5;
         }
 
         /** Find my phone: the Worker address and the owner password the phone checks it with. */

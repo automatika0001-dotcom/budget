@@ -1,0 +1,29 @@
+{
+  "project_info": {
+    "project_number": "597181188872",
+    "project_id": "budgetfindmyphone",
+    "storage_bucket": "budgetfindmyphone.firebasestorage.app"
+  },
+  "client": [
+    {
+      "client_info": {
+        "mobilesdk_app_id": "1:597181188872:android:4960ecb06feadfd151fabd",
+        "android_client_info": {
+          "package_name": "lv.budzets.app"
+        }
+      },
+      "oauth_client": [],
+      "api_key": [
+        {
+          "current_key": "AIzaSyDo-E8hw8tttMEMUAICR8CzYbhmL8svdYE"
+        }
+      ],
+      "services": {
+        "appinvite_service": {
+          "other_platform_oauth_client": []
+        }
+      }
+    }
+  ],
+  "configuration_version": "1"
+}
