@@ -1053,7 +1053,6 @@
     const startDow = (L.parse(first).getUTCDay() + 6) % 7; // Monday first
     let cells = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => `<div class="dow">${d}</div>`).join('');
     for (let i = 0; i < startDow; i++) cells += '<div></div>';
-    let monthSpent = 0;
     // Investments are not spending or income: only their P&L counts (a gain as income, a loss as spending).
     const invOpenByDay = {};
     for (const e of ((ledger.invest && ledger.invest.exps) || [])) invOpenByDay[e.date] = (invOpenByDay[e.date] || 0) + L.num(e.amount);
@@ -1061,7 +1060,6 @@
     for (let d = 1; d <= L.daysInMonth(y, m); d++) {
       const ds = `${y}-${L.pad(m + 1)}-${L.pad(d)}`;
       const sp = (ledger.spentByDay[ds] || 0) + (fixedOn() ? (ledger.fixedByDay[ds] || 0) - (invOpenByDay[ds] || 0) + (ledger.more.paidByDay[ds] || 0) : 0);
-      monthSpent += sp;
       const info = days[ds];
       let cls = 'day';
       if (ds === today) cls += ' today';
@@ -1070,13 +1068,10 @@
       if (ledger.isHoliday && ledger.isHoliday(ds)) cls += ' holiday';
       cells += `<div class="${cls}" data-date="${ds}"><span class="d">${d}</span><span class="s num">${sp ? fmtEUR0.format(Math.round(sp)) : ''}</span></div>`;
     }
-    const inc = L.sumRange(ledger.incomeByDay, first, last);
-    const inMonth = (x) => !x.ignored && x.date >= first && x.date <= last;
-    const pl = invPL(state.expenses.filter(inMonth), state.incomes.filter(inMonth));
-    const monthInc = L.r2(inc + Math.max(0, pl));
-    monthSpent = L.r2(monthSpent + Math.max(0, -pl));
-    const po = plannedOut(first, last < today ? last : today);
-    const monthPri = L.r2(monthInc - po.paid - po.held);
+    // The totals are for a budget month (pay day to pay day), not the calendar month: the one running now when
+    // this calendar month has today, else the one that starts in it. Same numbers as Payday to payday below.
+    const per = first <= today && today <= last ? ledger.current : ledger.periods.find((p) => p.start >= first && p.start <= last) || ledger.periods.find((p) => p.start <= last && p.end >= first);
+    const pf = per ? periodFigures(per) : null;
     v.innerHTML = `
       <div class="navrow"><button class="icon-btn" id="calPrev"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
         <span class="lbl">${MONTHS_LONG[m]} ${y}</span>
@@ -1084,10 +1079,12 @@
       ${fixedSwitchHtml()}
       <div class="card"><div class="cal">${cells}</div>
         <div class="legend" style="margin-top:12px"><span><i style="background:#17291f"></i>Under daily budget</span><span><i style="background:#331a18"></i>Over</span><span><span style="color:var(--accent)">${SYM}</span> Pay day</span>${(state.settings.vacations || []).length ? '<span><i style="background:transparent;border:1px dashed #6ab8f2"></i>Holiday</span>' : ''}</div></div>
+      ${pf ? `<div class="small muted" style="text-align:center;margin:4px 0 -2px">${dShort(per.start)} to ${dShort(per.end)}</div>
       <div class="stat-grid">
-        <div class="stat"><div class="k">Spent in ${MONTHS[m]}</div><div class="v num">${money(monthSpent)}</div></div>
-        ${fixedOn() ? `<div class="stat"><div class="k">Income in ${MONTHS[m]}</div><div class="v num good">${money(monthInc)}</div></div>` : `<div class="stat"><div class="k">PRI in ${MONTHS[m]}</div><div class="v num ${monthPri < 0 ? 'bad' : 'good'}">${money(monthPri)}</div></div>`}
-      </div>
+        <div class="stat"><div class="k">Spent</div><div class="v num">${money(pf.spent)}</div></div>
+        ${fixedOn() ? `<div class="stat"><div class="k">Income</div><div class="v num good">${money(pf.income)}</div></div>` : `<div class="stat"><div class="k">PRI</div><div class="v num ${pf.pri < 0 ? 'bad' : 'good'}">${money(pf.pri)}</div></div>`}
+        <div class="stat"><div class="k">${per.isCurrent ? 'Left' : 'Left over'}</div><div class="v num ${pf.left < 0 ? 'bad' : 'good'}">${signed(pf.left)}</div></div>
+      </div>` : ''}
       ${payToPayHtml()}
       <p class="small muted" style="text-align:center">Tap a day to see or add expenses.</p>`;
     bindFixedSwitch(v);
@@ -1096,19 +1093,7 @@
     $$('.cal .day', v).forEach((el) => el.addEventListener('click', () => openDay(el.dataset.date)));
   }
 
-  // PRI for the Calendar's month: rent, utilities, excluded costs and payments from a reserve paid in these days,
-  // and money reserved in them and still held.
-  function plannedOut(from, to) {
-    const paidRes = new Set((state.reserves || []).filter((r) => resStatus(r) === 'paid').map((r) => r.id));
-    const isP = (e) => (isFixedE(e) && !isInvestExp(e)) || !!(e.reserveId && paidRes.has(e.reserveId));
-    const paid = state.expenses.reduce((a, e) => (!e.ignored && e.date >= from && e.date <= to && isP(e) ? a + L.num(e.amount) : a), 0);
-    const held = (state.reserves || []).reduce((a, r) => {
-      if (!r || !r.date || r.date < from || r.date > to) return a;
-      const rel = L.releaseDateOf(r);
-      return rel && rel <= to ? a : a + L.num(r.amount);
-    }, 0);
-    return { isP, paid: L.r2(paid), held: L.r2(held) };
-  }
+
   // Every budget month, newest first, with exactly the numbers the daily budget uses, so "Left" here is the
   // same money as on the Today page. A month runs pay day to pay day; an advance counts in the month it
   // arrives in (it pays for that month's last days).
@@ -1116,6 +1101,17 @@
   //    still invested, Spent (everything else that went out), Left.
   //  - Off: PRI (the month's money after rent, utilities, excluded costs, reserves and investments still out),
   //    Spent (daily spending only), Left. PRI minus Spent is always Left.
+  // A budget month's figures, the same everywhere. Rent & utilities on: Spent is everything that went out except
+  // money still in investments. Off: Spent is daily spending, and PRI is the month's money after rent, utilities,
+  // excluded costs, reserves and investments still out (PRI minus Spent is Left).
+  function periodFigures(p) {
+    const inv = p.invest ? Math.max(0, L.r2(L.num(p.invest.out) - L.num(p.invest.back))) : 0;
+    return {
+      inv, held: Math.max(0, -L.num(p.reserve)), left: L.num(p.leftover), income: L.num(p.income),
+      spent: fixedOn() ? L.r2(L.num(p.spent) - inv) : L.num(p.daily),
+      pri: L.r2(L.num(p.effective) - L.num(p.fixed) - L.num(p.paidRes)),
+    };
+  }
   function payToPayHtml() {
     const rows = [], first = ledger.statsFrom || state.settings.startDate;
     for (const p of ledger.periods.slice().reverse()) {
