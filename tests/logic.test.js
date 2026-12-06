@@ -753,7 +753,10 @@ console.log('investment tests passed');
   near(d['2026-12-02'].diff, 0, 'that day is not over');
   near(d['2026-12-03'].allow, 10, 'the next day keeps its budget');
   near(lg.bufferLeft, 30, '30 left in the buffer');
-  near(L.paceGap(lg, '2026-12-03', '2026-12-02').gap, 0, 'not behind: no catch-up');
+  { // what the buffer paid adds nothing to being behind: same as spending only the day's budget
+    const st0 = JSON.parse(JSON.stringify(st)); st0.expenses.find((e) => e.id === 'a').amount = 10;
+    near(L.paceGap(lg, '2026-12-03', '2026-12-02').gap, L.paceGap(L.buildLedger(st0, '2026-12-03'), '2026-12-03', '2026-12-02').gap, 'not behind because of it: no catch-up');
+  }
   // runs out and goes over on top
   st.expenses.push({ id: 'b', date: '2026-12-03', amount: 50 }); // 40 over, 30 in the buffer: 10 really over
   lg = L.buildLedger(st, '2026-12-04');
@@ -762,7 +765,8 @@ console.log('investment tests passed');
   near(d['2026-12-03'].diff, 10, 'what it could not pay is over');
   near(lg.bufferLeft, 0, 'buffer empty');
   near(d['2026-12-04'].allow, (280 - 10) / 28, 'after it: back to normal, the overspend lowers the next days');
-  near(L.paceGap(lg, '2026-12-04', '2026-12-03').gap, 10 - 10 * 0, 'only the part over counts as behind', 0.5);
+  { const st1 = JSON.parse(JSON.stringify(st)); st1.expenses.find((e) => e.id === 'b').amount = 10 + 10; st1.expenses.find((e) => e.id === 'a').amount = 10; // no buffer days: 10 really over
+    near(L.paceGap(lg, '2026-12-04', '2026-12-03').gap, L.paceGap(L.buildLedger(st1, '2026-12-04'), '2026-12-04', '2026-12-03').gap + 10, 'only the 10 the buffer could not pay counts as behind', 0.6); }
   near(L.overUnderStats(L.daysInRange(lg, '2026-12-01', '2026-12-03', '2026-12-04')).bufDays, 1, 'one day fully paid by the buffer');
   near(lg.current.effective - lg.current.spent, 360 - 50 + 50 - 90, 'left: the buffer money used is back in the month');
   // given back
@@ -787,4 +791,18 @@ console.log('investment tests passed');
   near(j2.buf, 40 - j2.allow, 'January: the buffer from December pays the day over');
   near(lg.bufferLeft, 70 - (40 - j2.allow), 'what is left stays put aside');
   console.log('buffer across months tests passed');
+}
+
+// ---- a buffer put aside at the end of a day is no longer counted as "under the even pace" ----
+{
+  const st = { settings: { payDay: 1, monthlySaving: 0, startDate: '2026-12-01', statsFrom: '2026-12-01', buffer: { holds: [] } },
+    incomes: [{ id: 'i', date: '2026-12-01', amount: 310, kind: 'salary' }], expenses: [], reserves: [] }; // 10 a day
+  for (let d = 1; d <= 5; d++) st.expenses.push({ id: 'd' + d, date: `2026-12-0${d}`, amount: 4 }); // 6 under a day
+  let lg = L.buildLedger(st, '2026-12-06');
+  near(-L.paceGap(lg, '2026-12-06', '2026-12-05').gap, 30, '30 under the even pace by the 5th');
+  st.settings.buffer.holds.push({ date: '2026-12-05', amount: 30, end: true });
+  lg = L.buildLedger(st, '2026-12-06');
+  near(L.paceGap(lg, '2026-12-06', '2026-12-05').gap, 0, 'after putting it aside: on pace, not counted twice', 0.05);
+  near(lg.bufferLeft, 30, '30 put aside');
+  console.log('buffer pace tests passed');
 }

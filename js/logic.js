@@ -470,7 +470,7 @@
       eff += buf;
       // put aside once the day is done (a buffer half built when its month ends)
       const endIn = bufHoldsEnd[d] || 0;
-      if (endIn) { eff -= endIn; bufLeft = r2(bufLeft + endIn); out[out.length - 1].bufIn = r2(out[out.length - 1].bufIn + endIn); out[out.length - 1].bufLeft = bufLeft; }
+      if (endIn) { eff -= endIn; bufLeft = r2(bufLeft + endIn); const o = out[out.length - 1]; o.bufIn = r2(o.bufIn + endIn); o.bufEnd = r2(endIn); o.bufLeft = bufLeft; }
       if (!holiday) budgetLeft--;
     }
     return out;
@@ -535,11 +535,13 @@
     let S = 0, P = 0, Lm = 0;
     const last = upTo && upTo < today ? upTo : today;
     if (last < p0) return { spent: 0, pace: 0, gap: 0 };
-    // spending the buffer paid for doesn't count (nor the money it gave back): it never puts you behind
+    // Buffer: spending it paid for doesn't count (it never puts you behind), and money put aside into it counts
+    // like spent on that day (the month's even pace stays the same, so you are that much less under it; giving
+    // it back does the opposite). So Lm stays the month's whole money and S carries what went into the buffer.
     for (const d of daysInRange(ledger, p0, last, today)) {
-      const Sb = S, pr = d.paidRes || 0;
-      S += d.spent - (d.buf || 0) + pr; P += pr;
-      Lm = Sb + pr + Math.max(0, d.pool !== undefined ? d.pool - d.before : 0);
+      const Sb = S, pr = d.paidRes || 0, held = d.bufIn || 0, heldMorning = held - (d.bufEnd || 0);
+      S += d.spent - (d.buf || 0) + pr + held; P += pr;
+      Lm = Sb + pr + heldMorning + Math.max(0, d.pool !== undefined ? d.pool - d.before : 0);
     }
     const k = budgetDaysBetween(p0, last, isHol), K = Math.max(1, budgetDaysBetween(p0, per.end, isHol));
     const pace = P + Math.max(0, Lm - P) * (k / K);

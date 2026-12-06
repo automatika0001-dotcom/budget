@@ -346,8 +346,25 @@
   // ---- buffer ----
   // Your buffer right now = how far under the even pace this month's spending is (by yesterday): money you didn't
   // spend that the month still has. While building one, the goal counts that plus what earlier months put aside.
-  const underPace = () => (ledger && ledger.current ? Math.max(0, -L.r2(L.paceGap(ledger, today, L.addDays(today, -1)).gap)) : 0);
-  const bufHave = () => L.r2(L.num(bufCfg().carried) + underPace());
+  // By this morning (the plan for today is worked out from this, so it doesn't move while you spend).
+  // paceAhead: how far under the even pace (negative = behind). A buffer is built on top of being back on pace.
+  const paceAhead = () => (ledger && ledger.current ? -L.r2(L.paceGap(ledger, today, L.addDays(today, -1)).gap) : 0);
+  const underPace = () => Math.max(0, paceAhead());
+  const bufHave = () => L.r2(L.num(bufCfg().carried) + paceAhead()); // can be negative: behind first
+  // Live, for showing: spending over today's budget eats into it straight away (what a buffer put aside paid
+  // for comes off that one instead). Staying within today's budget keeps it, and tomorrow it grows by what
+  // you didn't spend.
+  function todayOverNotCovered() {
+    try {
+      const ts = withCatchup(L.todayStatus(ledger, today));
+      if (!ts || ts.holiday) return ts ? Math.max(0, L.r2(ts.spentToday - (ts.bufToday || 0))) : 0;
+      return Math.max(0, L.r2(ts.spentToday - ts.dailyAllowance - (ts.bufToday || 0)));
+    } catch (e) { return 0; }
+  }
+  // (a buffer finished today is put aside after today: it's counted there, not here too)
+  const heldTonight = () => (bufCfg().holds || []).reduce((a, h) => (h && h.end && h.date === today ? a + L.num(h.amount) : a), 0);
+  const underPaceLive = () => Math.max(0, L.r2(paceAhead() - todayOverNotCovered() - heldTonight()));
+  const bufHaveLive = () => Math.max(0, L.r2(L.num(bufCfg().carried) + paceAhead() - todayOverNotCovered() - heldTonight()));
   // The plan for today: what's still missing to the goal is set aside from today on (limits lowered).
   function bufferPlan(sideEffects) {
     const bf = bufCfg();
@@ -358,7 +375,7 @@
         // built: the money is put aside (not in the daily budget); days over their limit take from it
         const put = L.r2(total - L.num(bf.carried));
         bf.on = false; bf.builtOn = today; bf.carried = 0;
-        if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: today, amount: put }]);
+        if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: today, amount: put, end: true }]); // after today: today keeps its budget
         save(); setTimeout(() => { try { toast('Buffer built: it is put aside and pays for days you go over'); } catch (e) {} }, 0);
       }
       return null;
@@ -430,7 +447,7 @@
     const cp = catchPlan();
     if (!cp || cp.auto) return '';
     const bf = bufCfg(), total = L.num(bf.total || bf.debt);
-    return barHtml('Building buffer', Math.min(total, bufHave()), total, 'thin');
+    return barHtml('Building buffer', Math.min(total, bufHaveLive()), total, 'thin');
   }
   // How far ahead of the even pace this pay month's spending was by yesterday (same as the Stats chart).
   // Last month's overspend is counted too: the part of it this month hasn't paid back yet.
@@ -470,7 +487,7 @@
       const total = L.num(bf.total || bf.debt);
       // after it's built the buffer is put aside, so the daily budget after leaves it out
       const after = cp.eta ? cp.after : null; // back to the even pace (the buffer is put aside, not in it)
-      bu += barHtml('Set aside', Math.min(total, bufHave()), total, 'orange') +
+      bu += barHtml('Set aside', Math.min(total, bufHaveLive()), total, 'orange') +
         boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Done at', cp.eta ? `${dShort(cp.eta)}<span class="kv-sub">${days(cp.etaDays)}</span>` : 'never', cp.eta ? '' : 'bad'], after !== null ? ['After', `${money(after)}<span class="kv-sub">a day</span>`] : null]) +
         `<button class="link-btn" id="bfEdit">Change</button>`;
     }
@@ -537,7 +554,7 @@
   // built right after it (the days count from then). Or set the daily budget you want afterwards instead.
   // Switching the buffer on again: start building toward the same goal, from what you already have.
   function openBufferResume(ts) {
-    const bf = bufCfg(), total = L.num(bf.total), have = Math.min(total, bufHave());
+    const bf = bufCfg(), total = L.num(bf.total), have = Math.min(total, bufHaveLive());
     openSheet(`<h3>Start building again?</h3>
       ${barHtml('Buffer now', have, total, 'orange')}
       ${boxesHtml([['Goal', money(total)], ['Still to go', money(Math.max(0, total - have))], ['Days', String(bf.days || 14)]])}
@@ -562,13 +579,14 @@
     const cpc = cuOn ? catchPlan() : null;
     const s0 = cuOn && cpc && cpc.eta ? L.addDays(cpc.eta, 1) : today, queued = s0 > today;
     const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || L.typicalDaily(ledger);
-    const have = queued ? 0 : L.r2((editing ? L.num(bf.carried) : 0) + underPace());
+    // what you have toward it: under the even pace (negative when behind, which has to be made up first)
+    const have = queued ? 0 : L.r2((editing ? L.num(bf.carried) : 0) + paceAhead());
     const minDef = bf.min > 0 ? bf.min : Math.max(0, Math.floor(L.typicalDaily(ledger) * 0.5));
     const gDef = bf.total > 0 ? bf.total : '';
     const dDef = bf.days || 14;
     openSheet(`<h3>Buffer</h3>
-      ${barHtml('Buffer now', Math.min(have, L.num(gDef) || have), L.num(gDef) || have, 'orange')}
-      ${boxesHtml([['Even pace', `${money(rate)}<span class="kv-sub">a day</span>`], queued ? ['Starts', dShort(s0)] : null])}
+      ${barHtml('Buffer now', Math.max(0, Math.min(have, L.num(gDef) || have)), L.num(gDef) || Math.max(0, have), 'orange')}
+      ${boxesHtml([['Even pace', `${money(rate)}<span class="kv-sub">a day</span>`], have < -0.004 ? ['Behind first', money(-have), 'bad'] : null, queued ? ['Starts', dShort(s0)] : null])}
       <div class="field"><label>Buffer goal, ${SYM}</label><input id="bfG" class="num" inputmode="decimal" value="${gDef}"></div>
       <div class="field"><label>Days to build it</label><input id="bfDays" class="num" inputmode="numeric" value="${dDef}"><div class="hint" id="bfHint"></div></div>
       <div class="field"><label>Daily budget while building, ${SYM}</label><input id="bfBud" class="num" inputmode="decimal"></div>
@@ -1390,8 +1408,10 @@
       ${ledger.statsFrom > from ? `<div class="small muted" style="text-align:center">Statistics count from ${dLong(ledger.statsFrom)}</div>` : ''}
       <div class="card"><h2>Spending over time</h2><div class="chart-box"><canvas id="c1"></canvas></div>
         ${(() => { // your buffer right now: under the even pace, and any buffer put aside
-          const up = underPace(), held = L.num(ledger.bufferLeft);
-          return boxesHtml([['Buffer now', `${money(up)}<span class="kv-sub">under even pace</span>`, up > 0.004 ? 'orange' : ''], held > 0.004 ? ['Put aside', money(held), 'orange'] : null]);
+          // one number: what's put aside plus what you're under the even pace (live)
+          const up = underPaceLive(), held = L.num(ledger.bufferLeft), all = L.r2(up + held);
+          const sub = held > 0.004 && up > 0.004 ? `${money(held)} put aside + ${money(up)} under pace` : held > 0.004 ? 'put aside' : 'under even pace';
+          return boxesHtml([['Buffer now', `${money(all)}<span class="kv-sub">${sub}</span>`, all > 0.004 ? 'orange' : '']]);
         })()}</div>
       <div class="card"><h2>Where the money went</h2>
         ${places.length ? `<div class="chart-box pie"><canvas id="c2"></canvas></div>
