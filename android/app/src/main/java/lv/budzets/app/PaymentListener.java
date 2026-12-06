@@ -36,6 +36,43 @@ public class PaymentListener extends NotificationListenerService {
     /** Set by MainActivity while it is on screen, so new payments show instantly. */
     static WeakReference<MainActivity> visible = new WeakReference<>(null);
 
+    /** The running listener (Android keeps it alive while Notification access is on). */
+    private static WeakReference<PaymentListener> self = new WeakReference<>(null);
+
+    @Override
+    public void onListenerConnected() {
+        self = new WeakReference<>(this);
+        PhoneFinder.schedule(getApplicationContext(), 5_000L); // find my phone keeps checking while the app is closed
+    }
+
+    @Override
+    public void onListenerDisconnected() {
+        self = new WeakReference<>(null);
+    }
+
+    /**
+     * Find my phone: lets every sound through (turns Do Not Disturb off) while it rings. Returns the
+     * filter it replaced, or -1 when nothing changed (no listener, or DND already off).
+     */
+    static int allowAllSounds() {
+        PaymentListener l = self.get();
+        if (l == null) return -1;
+        try {
+            int old = l.getCurrentInterruptionFilter();
+            if (old == INTERRUPTION_FILTER_ALL || old == INTERRUPTION_FILTER_UNKNOWN) return -1;
+            l.requestInterruptionFilter(INTERRUPTION_FILTER_ALL);
+            return old;
+        } catch (Exception e) {
+            return -1;
+        }
+    }
+
+    static void restoreFilter(int filter) {
+        PaymentListener l = self.get();
+        if (l == null || filter < 0) return;
+        try { l.requestInterruptionFilter(filter); } catch (Exception ignored) {}
+    }
+
     @Override
     public void onNotificationPosted(StatusBarNotification sbn) {
         try {

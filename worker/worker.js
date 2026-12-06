@@ -17,6 +17,9 @@
  *   EB_APP_ID        optional, owner's SEB: Enable Banking Application ID (other users paste their own keys in the app)
  *   EB_PRIVATE_KEY   optional, owner's SEB: the .pem private key (PKCS#8)
  *   SIGNUPS          optional: set to "off" to stop new users from being created
+ *   FIND_PIN         optional, find my phone: the PIN for the find page (find.<your domain>, or /find here)
+ *   FCM_SA           optional, find my phone: the Firebase service account key (the whole JSON file), so Start
+ *                    reaches the phone by push right away even after hours of lying still
  * KV namespace binding:
  *   STORE
  */
@@ -38,6 +41,11 @@ export default {
     if (req.method === 'OPTIONS') return new Response(null, { headers: cors });
 
     try {
+      // ---- find my phone: a page with Start / Stop (PIN), and the phone's own calls (owner password) ----
+      if (url.hostname.startsWith('find.') || path === '/find' || path.startsWith('/find/')) {
+        const r = await findRoute(req, env, url, path);
+        if (r) return r;
+      }
       // ---- pages opened in the browser by the bank / Plaid (protected by one-time secrets) ----
       if (req.method === 'GET' && path === '/callback') return await ebCallback(env, url, html);
       if (req.method === 'GET' && path === '/plaid/link') return await plaidLinkPage(env, req, url, html);
@@ -411,6 +419,145 @@ async function plaidTransactions(env, u, body, json) {
     if (!batch.length) break;
   }
   return json({ transactions: all.map(normalizePlaidTx) });
+}
+
+// ================= find my phone =================
+// The page (find.<domain> or /find) asks for the PIN (secret FIND_PIN), then Start / Stop. Start is pushed to the
+// phone (Firebase, if FCM_SA is set) and also kept in storage, where the phone looks every ~30 s as a backup.
+// The phone tells back when it rings and when it was stopped on the phone.
+async function findRoute(req, env, url, path) {
+  const sub = path.replace(/^\/find/, '') || '/';
+  const j = (o, status = 200) => new Response(JSON.stringify(o), { status, headers: { 'content-type': 'application/json', 'cache-control': 'no-store' } });
+  if (req.method === 'GET' && (sub === '/' || sub === '')) return new Response(findPage(), { headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store', 'x-frame-options': 'DENY' } });
+  needKV(env);
+  const state = async () => JSON.parse((await env.STORE.get('find')) || '{}');
+  const put = (o) => env.STORE.put('find', JSON.stringify(o));
+  // ---- the phone (owner password) ----
+  if (sub === '/poll' || sub === '/ack' || sub === '/stopped' || sub === '/register') {
+    const u = await who(req, env);
+    if (!u || !u.owner) return j({ error: 'Not authorised' }, 401);
+    if (sub === '/poll') { const st = await state(); return j({ ring: !!st.ring, id: st.id || '' }); }
+    let body = {};
+    try { body = await req.json(); } catch (_) {}
+    if (sub === '/register') {
+      if (typeof body.fcm !== 'string' || body.fcm.length < 20 || body.fcm.length > 4096) return j({ error: 'Bad token' }, 400);
+      await env.STORE.put('find:fcm', body.fcm);
+      return j({ ok: true });
+    }
+    const st = await state();
+    if (body.id && st.id && body.id !== st.id) return j({ ok: true }); // an older Start
+    if (sub === '/ack') { st.ack = Date.now(); await put(st); }
+    if (sub === '/stopped') { st.ring = false; st.stoppedAt = Date.now(); st.stoppedBy = 'phone'; await put(st); }
+    return j({ ok: true });
+  }
+  // ---- the page (PIN) ----
+  if (req.method !== 'POST' || !['/start', '/stop', '/status'].includes(sub)) return j({ error: 'Not found' }, 404);
+  if (!env.FIND_PIN) return j({ error: 'Find my phone is not set up: add the FIND_PIN secret to the Worker.' }, 500);
+  const ip = req.headers.get('cf-connecting-ip') || 'x';
+  const failKey = 'find:fail:' + ip;
+  const fails = parseInt((await env.STORE.get(failKey)) || '0', 10);
+  if (fails >= 10) return j({ error: 'Too many wrong PINs. Try again in 15 minutes.' }, 429);
+  let body = {};
+  try { body = await req.json(); } catch (_) {}
+  if (!(await sameText(String(body.pin || ''), env.FIND_PIN))) {
+    await env.STORE.put(failKey, String(fails + 1), { expirationTtl: 900 });
+    return j({ error: 'Wrong PIN' }, 401);
+  }
+  const st = await state();
+  if (sub === '/start') {
+    const id = crypto.randomUUID();
+    await put({ ring: true, id, at: Date.now() });
+    const push = await findPush(env, { type: 'ring', id });
+    return j({ ok: true, ring: true, push });
+  }
+  if (sub === '/stop') {
+    await put(Object.assign(st, { ring: false, stoppedAt: Date.now(), stoppedBy: 'page' }));
+    const push = await findPush(env, { type: 'stop', id: st.id || '' });
+    return j({ ok: true, ring: false, push });
+  }
+  return j({ ring: !!st.ring, at: st.at || 0, ack: st.ack || 0, stoppedAt: st.stoppedAt || 0, stoppedBy: st.stoppedBy || '', push: !!env.FCM_SA });
+}
+async function sameText(a, b) { return (await sha256('find|' + a)) === (await sha256('find|' + b)); }
+
+// Firebase Cloud Messaging (HTTP v1): a high priority data message, delivered at once even while the phone dozes.
+async function findPush(env, data) {
+  if (!env.FCM_SA) return 'off';
+  const to = await env.STORE.get('find:fcm');
+  if (!to) return 'no phone';
+  try {
+    const sa = JSON.parse(env.FCM_SA);
+    const token = await googleToken(sa);
+    const r = await fetch(`https://fcm.googleapis.com/v1/projects/${sa.project_id}/messages:send`, {
+      method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+      body: JSON.stringify({ message: { token: to, data, android: { priority: 'high', ttl: '600s' } } })
+    });
+    return r.ok ? 'sent' : 'failed ' + r.status;
+  } catch (e) {
+    return 'failed';
+  }
+}
+async function googleToken(sa) {
+  const b64u = (buf) => btoa(String.fromCharCode(...new Uint8Array(buf))).replace(/=+$/, '').replace(/\+/g, '-').replace(/\//g, '_');
+  const enc = (o) => b64u(new TextEncoder().encode(JSON.stringify(o)));
+  const now = Math.floor(Date.now() / 1000);
+  const unsigned = enc({ alg: 'RS256', typ: 'JWT' }) + '.' + enc({ iss: sa.client_email, scope: 'https://www.googleapis.com/auth/firebase.messaging', aud: 'https://oauth2.googleapis.com/token', iat: now, exp: now + 3600 });
+  const pem = sa.private_key.replace(/-----[^-]+-----/g, '').replace(/\s+/g, '');
+  const der = Uint8Array.from(atob(pem), (c) => c.charCodeAt(0));
+  const key = await crypto.subtle.importKey('pkcs8', der, { name: 'RSASSA-PKCS1-v1_5', hash: 'SHA-256' }, false, ['sign']);
+  const sig = await crypto.subtle.sign('RSASSA-PKCS1-v1_5', key, new TextEncoder().encode(unsigned));
+  const r = await fetch('https://oauth2.googleapis.com/token', {
+    method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' },
+    body: 'grant_type=urn%3Aietf%3Aparams%3Aoauth%3Agrant-type%3Ajwt-bearer&assertion=' + unsigned + '.' + b64u(sig)
+  });
+  const d = await r.json();
+  if (!d.access_token) throw new Error('Google sign-in failed');
+  return d.access_token;
+}
+
+function findPage() {
+  return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Find my phone</title><meta name="robots" content="noindex">
+<style>
+:root{--bg:#101312;--card:#181d1b;--text:#eef2ef;--muted:#8f9a95;--accent:#c8f26a;--bad:#ff6b6b}
+*{box-sizing:border-box}body{margin:0;min-height:100vh;display:flex;align-items:center;justify-content:center;background:var(--bg);color:var(--text);font:16px/1.45 system-ui,-apple-system,sans-serif;padding:16px}
+.box{width:100%;max-width:360px;background:var(--card);border-radius:22px;padding:24px;text-align:center}
+h1{font-size:22px;margin:0 0 4px}p{color:var(--muted);margin:0 0 18px}
+input{width:100%;padding:14px;border-radius:14px;border:1px solid #2a312e;background:#0c0f0e;color:var(--text);font-size:17px;text-align:center;margin-bottom:12px}
+button{width:100%;padding:16px;border:0;border-radius:16px;font-size:18px;font-weight:700;cursor:pointer;margin-top:10px}
+#start{background:var(--accent);color:#14200a}#stop{background:#2a312e;color:var(--text)}
+button:disabled{opacity:.5}
+#st{margin-top:16px;min-height:22px;font-weight:600}.bad{color:var(--bad)}.ok{color:var(--accent)}
+</style></head><body><div class="box">
+<h1>Find my phone</h1><p>Rings it at full volume, even on silent.</p>
+<div id="pinRow"><input id="pin" type="password" placeholder="PIN" autocomplete="current-password"></div>
+<button id="start">Start ringing</button><button id="stop">Stop</button>
+<div id="st"></div></div>
+<script>
+const $=(s)=>document.querySelector(s);
+let pin='';try{pin=localStorage.getItem('findPin')||''}catch(e){}
+if(pin)$('#pinRow').hidden=true;
+const say=(t,c)=>{$('#st').textContent=t;$('#st').className=c||''};
+async function call(p){
+  if(!pin){pin=$('#pin').value.trim();}
+  if(!pin){say('Type the PIN','bad');return null}
+  const r=await fetch('/find/'+p,{method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify({pin})}).catch(()=>null);
+  if(!r){say('No connection','bad');return null}
+  const d=await r.json().catch(()=>({}));
+  if(r.status===401){pin='';try{localStorage.removeItem('findPin')}catch(e){};$('#pinRow').hidden=false;say(d.error||'Wrong PIN','bad');return null}
+  if(!r.ok){say(d.error||'Error','bad');return null}
+  try{localStorage.setItem('findPin',pin)}catch(e){};$('#pinRow').hidden=true;return d;
+}
+let timer=null;
+async function watch(){
+  clearTimeout(timer);const d=await call('status');if(!d)return;
+  if(d.ring){say(d.ack&&d.ack>=d.at?'Ringing now':'Sent. Waiting for the phone...','ok');timer=setTimeout(watch,3000)}
+  else if(d.stoppedAt){say(d.stoppedBy==='phone'?'Stopped on the phone':'Stopped','')}
+  else say('');
+}
+$('#start').onclick=async()=>{$('#start').disabled=true;const d=await call('start');$('#start').disabled=false;if(d){say('Sent. Waiting for the phone...','ok');timer=setTimeout(watch,2000)}};
+$('#stop').onclick=async()=>{const d=await call('stop');if(d){clearTimeout(timer);say('Stopped')}};
+if(pin)watch();
+</script></body></html>`;
 }
 
 // ================= tiny page shell =================

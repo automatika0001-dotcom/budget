@@ -1937,6 +1937,7 @@
       <div class="actions"><button class="btn primary" id="bkConnect">${connected ? 'Reconnect ' + label : 'Connect ' + label}</button>${connected ? '<button class="btn" id="bkSync">Sync now</button>' : ''}${bk.pendingState ? '<button class="btn" id="bkCheck">I finished, check now</button>' : ''}</div>
 
       ${liveSettingsHtml()}
+      ${findSettingsHtml()}
       <h3 style="margin-top:22px">Categories</h3>
       <div class="actions"><button class="btn" id="dSort">Sort shops into industries</button></div>
       <h3 style="margin-top:22px">Data</h3>
@@ -2639,7 +2640,25 @@
         <div class="list">${state.liveLog.length ? state.liveLog.map((l) => `<div class="row" style="flex-direction:column;align-items:flex-start;gap:2px"><span class="small"><b>${esc(l.title)}</b> ${esc(l.text)}</span><span class="small muted">${dShort(L.todayStr(new Date(l.time)))} ${new Date(l.time).toTimeString().slice(0, 5)} · ${esc(l.result)}</span></div>`).join('') : '<div class="empty">No payment notifications seen yet</div>'}</div>
       </details>`;
   }
+  // ---- find my phone (Android app 1.3+, owner only): tell the phone where to look and how to sign in ----
+  const findNative = () => { try { return !!(AB() && AB().setFind); } catch (e) { return false; } };
+  function findSync() {
+    if (!findNative() || !isOwner() || !bridgeUrl()) return;
+    try { AB().setFind(bridgeUrl(), state.settings.bank.token); } catch (e) {}
+  }
+  function findSettingsHtml() {
+    if (!AB() || !isOwner()) return '';
+    if (!findNative()) return `<h3 style="margin-top:22px">Find my phone</h3><div class="banner">Install the new APK (1.3) once to turn this on. Later APK updates are offered by a notification.</div>`;
+    let st = {};
+    try { st = JSON.parse(AB().findStatus()); } catch (e) {}
+    const host = (() => { try { return new URL(bridgeUrl()).host; } catch (e) { return ''; } })();
+    return `<h3 style="margin-top:22px">Find my phone</h3>
+      ${boxesHtml([['Status', st.ready ? 'Ready' : 'Not set up', st.ready ? '' : 'bad'], ['Stop button', st.notifications ? 'Allowed' : 'Notifications off', st.notifications ? '' : 'bad']])}
+      <div class="small muted" style="margin-top:6px">Open find.brokastis.one (or ${esc(host)}/find), type your PIN, tap Start.</div>
+      ${st.ringing ? '<button class="btn primary block" id="fdStop" style="margin-top:8px">Stop ringing</button>' : ''}`;
+  }
   function bindLiveSettings(b) {
+    const fs = $('#fdStop', b); if (fs) fs.onclick = () => { AB().stopRinging(); openSettings(); };
     if (!liveAvailable()) return;
     $('#lvAccess', b).onclick = () => AB().openNotificationAccess();
     $('#lvInfo', b).onclick = () => AB().openAppInfo();
@@ -2649,6 +2668,7 @@
 
   // Called by the Android app: on returning from the background, and when a payment notification arrives.
   window.__onResume = function () {
+    findSync();
     if (L.todayStr() !== today) render();
     processLive(false);
     autoSync();
@@ -2691,6 +2711,7 @@
 
   // ---------------- boot ----------------
   function boot() {
+    setTimeout(findSync, 1500); // find my phone: the Android app learns where to look
     $$('.tabbar button').forEach((b) => (b.onclick = () => { ui.tab = b.dataset.tab; window.scrollTo(0, 0); render(); }));
     $('#fab').onclick = () => (needsSetup() ? openOnboarding() : openExpense(null));
     $('#settingsBtn').onclick = openSettings;

@@ -104,6 +104,18 @@ public class MainActivity extends Activity {
 
         if (savedInstanceState != null) web.restoreState(savedInstanceState);
         else web.loadUrl(BuildConfig.APP_URL);
+
+        // find my phone: the Stop button needs notifications (Android 13+ asks once); checks run while closed
+        if (Build.VERSION.SDK_INT >= 33 && checkSelfPermission("android.permission.POST_NOTIFICATIONS") != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            requestPermissions(new String[]{"android.permission.POST_NOTIFICATIONS"}, 77);
+        }
+        PhoneFinder.schedule(this, 3_000L);
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
     }
 
     private void showOfflinePage() {
@@ -124,6 +136,8 @@ public class MainActivity extends Activity {
         web.onResume();
         web.resumeTimers();
         PaymentListener.visible = new java.lang.ref.WeakReference<>(this);
+        // opening the app while it rings (or tapping its notification) stops it
+        if (PhoneFinder.isRinging()) PhoneFinder.stop(this, true);
         web.evaluateJavascript("window.__onResume && window.__onResume()", null);
     }
 
@@ -185,7 +199,25 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public int nativeVersion() {
-            return 3;
+            return 4;
+        }
+
+        /** Find my phone: the Worker address and the owner password the phone checks it with. */
+        @JavascriptInterface
+        public void setFind(String url, String token) {
+            PhoneFinder.configure(MainActivity.this, url, token);
+        }
+
+        /** {"ready":..,"notifications":..,"ringing":..} for the app's Settings. */
+        @JavascriptInterface
+        public String findStatus() {
+            boolean notes = Build.VERSION.SDK_INT < 33 || checkSelfPermission("android.permission.POST_NOTIFICATIONS") == android.content.pm.PackageManager.PERMISSION_GRANTED;
+            return "{\"ready\":" + PhoneFinder.configured(MainActivity.this) + ",\"notifications\":" + notes + ",\"ringing\":" + PhoneFinder.isRinging() + "}";
+        }
+
+        @JavascriptInterface
+        public void stopRinging() {
+            PhoneFinder.stop(MainActivity.this, true);
         }
 
         /** Open a website (Plaid, Enable Banking) in the phone's browser, where sign-in and file downloads work. */
