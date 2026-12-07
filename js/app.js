@@ -48,7 +48,12 @@
       });
     }
     // v1.3: give every income a kind (salary / advance / other) so advances don't cancel the expected salary
-    (out.incomes || []).forEach((i) => { if (!i.kind) i.kind = guessKind(i, out.settings); });
+    (out.incomes || []).forEach((i) => { if (!i.kind) i.kind = guessKind(i, out.settings, out.incomes); });
+    // v1.41.2: a big bank income was called the salary just for its size (an ATM deposit, say). Recheck those once.
+    if (!out.settings.kindFix1) {
+      (out.incomes || []).forEach((i) => { if (i.bankId && !i.edited && i.kind === 'salary' && !L.textKind(i)) i.kind = guessKind(Object.assign({}, i, { kind: 'other' }), out.settings, out.incomes); });
+      out.settings.kindFix1 = true;
+    }
     // v1.2: statistics ignore days before 6 Oct 2026 (or the budget start date, whichever is later)
     if (!out.settings.statsFrom && out.settings.startDate) out.settings.statsFrom = out.settings.startDate > '2026-10-06' ? out.settings.startDate : '2026-10-06';
     // v1.32: a bank payment used to move to the day the bank booked it. Put the ones that moved back on the day
@@ -76,12 +81,16 @@
     out.v = DATA_VERSION;
     return out;
   }
-  function guessKind(i, settings) {
+  // Salary or advance only when the bank text says so ("Izmaksu saraksts", "Avanss", "alga"...), or when it
+  // comes from the payer of an earlier salary and is at least half of it. Never because it's simply large:
+  // cash put in at an ATM, Stripe payouts and transfers from people stay "other".
+  function guessKind(i, settings, incomes) {
     const k = L.incomeKind(i);
     if (k !== 'other') return k;
-    // bank imports: a large incoming payment is almost certainly the salary
+    const key = window.Industry ? window.Industry.brandKey(i.source) : String(i.source || '').toUpperCase();
     const exp = L.num(settings.expectedNet);
-    return i.bankId && exp > 0 && L.num(i.amount) >= exp * 0.5 ? 'salary' : 'other';
+    const known = (incomes || []).some((x) => x !== i && L.textKind(x) === 'salary' && (window.Industry ? window.Industry.brandKey(x.source) : String(x.source || '').toUpperCase()) === key);
+    return i.bankId && known && exp > 0 && L.num(i.amount) >= exp * 0.5 ? 'salary' : 'other';
   }
 
   function load() {
@@ -1129,9 +1138,10 @@
     const first = ledger.statsFrom || state.settings.startDate;
     return w.filter((x) => x.from >= first && x.from <= today).map((x) => Object.assign(x, { isCurrent: x.from <= today && today <= x.to }));
   }
-  // Figures of a window. Rent & utilities on: Income, Spent (everything out), Left. Off: PRI (income after the
-  // monthly saving, rent, utilities, excluded costs, payments from reserves and money still reserved), Spent
-  // (daily spending), Left. PRI minus Spent is always Left. Investments count only by their P&L.
+  // Figures of a window. Rent & utilities on: Income (salary and advance only), Spent (everything out), Left.
+  // Off: PRI (that income after the monthly saving, rent, utilities, excluded costs, payments from reserves and
+  // money still reserved), Spent (daily spending), Left. PRI minus Spent is always Left. Investments count only
+  // when they lose money (as spending).
   function windowFigures(win) {
     const to = win.to < today ? win.to : today;
     const inR = (x) => !x.ignored && x.date >= win.from && x.date <= to;
@@ -1140,7 +1150,9 @@
     const paidRes = new Set((state.reserves || []).filter((r) => resStatus(r) === 'paid').map((r) => r.id));
     const planned = (e) => (isFixedE(e) && !isInvestExp(e)) || !!(e.reserveId && paidRes.has(e.reserveId));
     const sum = (a, f) => L.r2(a.reduce((t, x) => (f(x) ? t + L.num(x.amount) : t), 0));
-    const income = L.r2(sum(incs, (i) => !isInvestInc(i)) + Math.max(0, pl));
+    // income here is pay only: salary and advance. Stripe payouts, transfers from people, cash put in at an
+    // ATM and the like don't count as the month's income.
+    const income = sum(incs, (i) => { const k = L.incomeKind(i); return k === 'salary' || k === 'advance'; });
     // the month's saving comes off once its salary is in (that month's saving, as the budget had it)
     const per = ledger.periods.find((p) => p.start === win.start);
     const hasSalary = incs.some((i) => L.incomeKind(i) === 'salary');
@@ -2608,7 +2620,7 @@
       const idsBefore = new Set(state.expenses.map((x) => x.id));
       const res = L.applyBankTransactions(state, mapped, {
         start, from: from < start ? start : from, earlyFrom, ignore: bk.ignore, importIncome: bk.importIncome, withPending: true,
-        newId: uid, kindOf: (rec) => guessKind(rec, state.settings)
+        newId: uid, kindOf: (rec) => guessKind(rec, state.settings, state.incomes)
       });
       const added = res.added, addedIn = res.addedIn, matched = res.matched;
       if (!errors.length) bk.dedupeV1 = true;
