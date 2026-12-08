@@ -960,6 +960,7 @@
     v.innerHTML = `
       ${per.incomeExpected ? `<div class="banner">${per.advance > 0 ? `Advance ${money(per.advance)} received. Still expecting ${money(per.salaryToCome)} of salary.` : `Using expected salary ${money(per.salaryToCome)} until you log this month's salary.`}</div>` : ''}
       ${per.income === 0 ? `<div class="banner bad">No income logged for this period yet. Add it in Income.</div>` : ''}
+      ${incomeSortBanner()}
       ${isIOS && !isStandalone() && !localStorage.getItem('budget.hideInstall') ? `<div class="banner" id="installTip"><b>Install on iPhone:</b> tap the Share button in Safari, then <b>Add to Home Screen</b>, and open CBudget from your home screen. Enter your data only there: the Safari tab and the home screen app keep separate data. <a href="#" id="hideTip">Hide</a></div>` : ''}
       ${!isOwner() && state.settings.startDate && !state.settings.backup.hasPassword ? `<div class="banner" id="pwTip"><b>Set a password</b> so you can get your budget back if you delete the app or change phone. <a href="#" id="pwSet">Set it</a></div>` : ''}
             ${consentDays !== null && consentDays <= 7 ? `<div class="banner bad">${esc(bankLabel())} connection expires in ${Math.max(0, consentDays)} days. Reconnect in Settings.</div>` : ''}
@@ -1018,6 +1019,7 @@
     const iv = $('#invSrc', v); if (iv) iv.onclick = () => openInvestSetup();
     const ivf = $('#invFold', v); if (ivf) ivf.addEventListener('toggle', () => { ui.invOpen = ivf.open; });
     const ps = $('#pwSet'); if (ps) ps.onclick = (ev) => { ev.preventDefault(); openPasswordSheet(); };
+    bindIncomeSortBanner(v);
     const ht = $('#hideTip'); if (ht) ht.onclick = (ev) => { ev.preventDefault(); try { localStorage.setItem('budget.hideInstall', '1'); } catch (e) {} $('#installTip').remove(); };
     $('#qInc').onclick = () => openIncome(null);
     $('#vacCard').addEventListener('toggle', (e) => (ui.vacOpen = e.target.open));
@@ -1100,6 +1102,7 @@
         <span class="lbl">${MONTHS_LONG[m]} ${y}</span>
         <button class="icon-btn" id="calNext"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>
       ${fixedSwitchHtml()}
+      ${incomeSortBanner()}
       <div class="card"><div class="cal">${cells}</div>
         <div class="legend" style="margin-top:12px"><span><i style="background:#17291f"></i>Under daily budget</span><span><i style="background:#331a18"></i>Over</span><span><span style="color:var(--accent)">${SYM}</span> Pay day</span>${(state.settings.vacations || []).length ? '<span><i style="background:transparent;border:1px dashed #6ab8f2"></i>Holiday</span>' : ''}</div></div>
       ${pf ? `<div class="small muted" style="text-align:center;margin:4px 0 -2px">${dShort(per.from)} to ${dShort(per.to)}</div>
@@ -1111,6 +1114,7 @@
       ${payToPayHtml()}
       <p class="small muted" style="text-align:center">Tap a day to see or add expenses.</p>`;
     bindFixedSwitch(v);
+    bindIncomeSortBanner(v);
     $('#calPrev').onclick = () => { ui.calOffset--; render(); };
     $('#calNext').onclick = () => { ui.calOffset++; render(); };
     $$('.cal .day', v).forEach((el) => el.addEventListener('click', () => openDay(el.dataset.date)));
@@ -1124,6 +1128,48 @@
   //    still invested, Spent (everything else that went out), Left.
   //  - Off: PRI (the month's money after rent, utilities, excluded costs, reserves and investments still out),
   //    Spent (daily spending only), Left. PRI minus Spent is always Left.
+  // ---- incoming money: income or not ----
+  // Salary and advance always count as income; investment payouts count only by their P&L. Everything else
+  // (transfers from people, cash put in at an ATM...) counts as income unless you sorted that payer out.
+  // The app asks about each new payer once (Today and Calendar show "Sort incoming money").
+  const incKey = (i) => window.Industry.brandKey(i.source) || String(i.source || '?').toUpperCase();
+  const incomeSort = () => state.settings.incomeSort || (state.settings.incomeSort = {});
+  const isPay = (i) => { const k = L.incomeKind(i); return k === 'salary' || k === 'advance'; };
+  function countsAsIncome(i) {
+    if (isPay(i)) return true;
+    if (isInvestInc(i)) return false;
+    if (i.notIncome === true) return false;
+    if (i.notIncome === false) return true;
+    return incomeSort()[incKey(i)] !== 'out';
+  }
+  // payers still to sort (seen in the last 90 days), biggest first
+  function unsortedIncomers() {
+    const from = L.addDays(today, -90), g = {};
+    for (const i of state.incomes) {
+      if (i.ignored || i.date < from || isPay(i) || isInvestInc(i) || i.notIncome !== undefined) continue;
+      const k = incKey(i);
+      if (incomeSort()[k]) continue;
+      const x = g[k] || (g[k] = { key: k, name: String(i.source || k), total: 0, count: 0 });
+      x.total += L.num(i.amount); x.count++;
+    }
+    return Object.values(g).sort((a, b) => b.total - a.total);
+  }
+  function incomeSortBanner() {
+    const n = unsortedIncomers().length;
+    return n ? `<div class="banner" id="incSortTip">${n} incoming payer${n === 1 ? '' : 's'} to sort: income or not? <a href="#" id="incSortGo">Sort</a></div>` : '';
+  }
+  function bindIncomeSortBanner(v) { const a = $('#incSortGo', v); if (a) a.onclick = (e) => { e.preventDefault(); openIncomeSort(); }; }
+  function openIncomeSort() {
+    const list = unsortedIncomers();
+    const sorted = Object.entries(incomeSort()).sort((a, b) => a[0].localeCompare(b[0]));
+    openSheet(`<h3>Incoming money</h3><p class="small muted" style="margin-top:-6px">Does money from these count as income? Salary and advance always do.</p>
+      ${list.map((x) => `<div class="row" style="align-items:center"><span>${esc(x.name)}<span class="small muted"> · ${x.count}× · ${money(L.r2(x.total))}</span></span>
+        <span style="display:flex;gap:6px"><button class="btn ghost small-btn" data-inc="${esc(x.key)}" data-v="in">Income</button><button class="btn ghost small-btn" data-inc="${esc(x.key)}" data-v="out">Not income</button></span></div>`).join('') || '<p class="small muted">Nothing new to sort.</p>'}
+      ${sorted.length ? `<h3 style="margin-top:16px">Sorted</h3>${sorted.map(([k, v]) => `<div class="row" style="align-items:center"><span>${esc(k)}</span><button class="btn ghost small-btn" data-inc="${esc(k)}" data-v="${v === 'out' ? 'in' : 'out'}">${v === 'out' ? 'Not income · change' : 'Income · change'}</button></div>`).join('')}` : ''}`, (b) => {
+      $$('[data-inc]', b).forEach((x) => (x.onclick = () => { incomeSort()[x.dataset.inc] = x.dataset.v; save(); render(); openIncomeSort(); }));
+    });
+  }
+
   // ---- pay windows: from the advance (when there is one) to the day before the next one ----
   // A pay month starts with its first money: an advance paid before pay day (up to 15 days early) opens it,
   // else pay day itself. It runs to the day before the next one starts. Income, spending and PRI in the
@@ -1138,10 +1184,9 @@
     const first = ledger.statsFrom || state.settings.startDate;
     return w.filter((x) => x.from >= first && x.from <= today).map((x) => Object.assign(x, { isCurrent: x.from <= today && today <= x.to }));
   }
-  // Figures of a window. Rent & utilities on: Income (salary and advance only), Spent (everything out), Left.
-  // Off: PRI (that income after the monthly saving, rent, utilities, excluded costs, payments from reserves and
-  // money still reserved), Spent (daily spending), Left. PRI minus Spent is always Left. Investments count only
-  // when they lose money (as spending).
+  // Figures of a window. Rent & utilities on: Income (see countsAsIncome; investments by their P&L), Spent
+  // (everything out), Left. Off: PRI (that income after the monthly saving, rent, utilities, excluded costs,
+  // payments from reserves and money still reserved), Spent (daily spending), Left. PRI minus Spent is Left.
   function windowFigures(win) {
     const to = win.to < today ? win.to : today;
     const inR = (x) => !x.ignored && x.date >= win.from && x.date <= to;
@@ -1152,7 +1197,7 @@
     const sum = (a, f) => L.r2(a.reduce((t, x) => (f(x) ? t + L.num(x.amount) : t), 0));
     // income here is pay only: salary and advance. Stripe payouts, transfers from people, cash put in at an
     // ATM and the like don't count as the month's income.
-    const income = sum(incs, (i) => { const k = L.incomeKind(i); return k === 'salary' || k === 'advance'; });
+    const income = L.r2(sum(incs, countsAsIncome) + Math.max(0, pl));
     // the month's saving comes off once its salary is in (that month's saving, as the budget had it)
     const per = ledger.periods.find((p) => p.start === win.start);
     const hasSalary = incs.some((i) => L.incomeKind(i) === 'salary');
@@ -1652,16 +1697,21 @@
       <div class="field"><label>Counts as</label><select id="nKind">
         <option value="salary" ${kind === 'salary' ? 'selected' : ''}>Salary (full / final)</option>
         <option value="advance" ${kind === 'advance' ? 'selected' : ''}>Salary advance (part of salary)</option>
-        <option value="other" ${kind === 'other' ? 'selected' : ''}>Other income (on top of salary)</option></select>
+        <option value="other" ${kind === 'other' ? 'selected' : ''}>Other money in</option></select>
         <div class="hint">An advance keeps the expected salary until the final salary arrives.</div></div>
+      <label class="toggle" id="nIncRow" ${kind === 'other' ? '' : 'hidden'}><span>Counts as income</span><input type="checkbox" id="nInc" ${item ? (countsAsIncome(item) ? 'checked' : '') : 'checked'}></label>
       <div class="field"><label>Note</label><input id="nNote" value="${esc(e.note)}"></div>
       <div class="actions">${isNew ? '' : '<button class="btn danger" id="nDel">Delete</button>'}<button class="btn primary" id="nSave">Save</button></div>`, (b) => {
-      $('#nSrc', b).addEventListener('change', () => { const v = $('#nSrc', b).value.trim().toLowerCase(); if (v === 'advance') $('#nKind', b).value = 'advance'; else if (v === 'salary') $('#nKind', b).value = 'salary'; });
+      $('#nSrc', b).addEventListener('change', () => { const v = $('#nSrc', b).value.trim().toLowerCase(); if (v === 'advance') $('#nKind', b).value = 'advance'; else if (v === 'salary') $('#nKind', b).value = 'salary'; $('#nIncRow', b).hidden = $('#nKind', b).value !== 'other'; });
+      $('#nKind', b).addEventListener('change', () => { $('#nIncRow', b).hidden = $('#nKind', b).value !== 'other'; });
       setTimeout(() => isNew && $('#nAmt', b).focus(), 50);
       $('#nSave', b).onclick = () => {
         const amt = L.num($('#nAmt', b).value);
         if (amt <= 0) return toast('Enter an amount');
         const rec = Object.assign(item || { id: uid() }, { amount: L.r2(amt), source: $('#nSrc', b).value.trim() || 'Income', kind: $('#nKind', b).value, date: $('#nDate', b).value || today, note: $('#nNote', b).value.trim() });
+        // this one payment: income or not (only asked for "other" money; the payer's sorting is the default)
+        if (rec.kind === 'other') { const want = $('#nInc', b).checked; const byPayer = incomeSort()[incKey(rec)] !== 'out'; if (want === byPayer) delete rec.notIncome; else rec.notIncome = !want; }
+        else delete rec.notIncome;
         if (isNew) state.incomes.push(rec);
         else if (rec.bankId) rec.edited = true; // your edit wins over later bank updates
         save(); closeSheet(); render(); toast('Saved');
