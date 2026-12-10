@@ -393,7 +393,11 @@
       // (what it was missing this morning; what days over take from it today is refilled from tomorrow)
       const put = L.r2(total - L.num(ledger.bufferMorning) - heldTonight());
       if (sideEffects && (put > 0.004 || !bf.full)) {
-        if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: today, amount: put, end: true }]);
+        // by this morning's numbers it was done when yesterday ended: put aside after yesterday, so today's
+        // budget is already back to normal (not the extra it was built from). Yesterday keeps its budget.
+        const y = L.addDays(today, -1);
+        const on = ledger.current && y >= ledger.current.start && bf.began && y >= bf.began && !bf.full ? y : today;
+        if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: on, amount: put, end: true }]);
         const first = !bf.builtOn;
         if (!bf.full) { bf.full = true; if (first) bf.builtOn = today; }
         bf.carried = 0;
@@ -425,6 +429,8 @@
     const raw = t0.allow, hol = !!t0.holiday, limit = hol ? 0 : limitFor(today, raw, need);
     const used = Math.max(t0.spent, limit);
     const missing = hol ? L.r2(need + t0.spent) : L.r2(Math.max(0, need - (rate - used)));
+    // done tonight: then it's put aside, so tomorrow's budget is worked out without it
+    const putTonight = missing <= 0.004 ? Math.max(0, L.r2(total - L.num(ledger.bufferMorning) - heldTonight())) : 0;
     // when it's done: at the goal date if the budget isn't stuck at the minimum, else how long the minimum takes
     const perDay = Math.max(0, rate - Math.max(min, limit));
     let eta = null, etaDays = null;
@@ -434,7 +440,7 @@
     return {
       today: { raw, take: L.r2(raw - limit), limit, debtBefore: need, spent: t0.spent, holiday: hol },
       missing, eta, etaDays, rate, perDay, after: L.r2(rate), done: false,
-      nextLimit: (date, nextRaw) => limitFor(date, nextRaw, missing),
+      nextLimit: (date, nextRaw, n) => (putTonight > 0.004 ? Math.max(0, L.r2(nextRaw - putTonight / Math.max(1, n || 1))) : limitFor(date, nextRaw, missing)),
     };
   }
   const catchPlanRaw = () => {
@@ -455,7 +461,7 @@
       const left = L.r2(ts.remainingMonth + ts.spentToday - Math.max(ts.spentToday, t.limit));
       const n = L.budgetDaysBetween(ts.nextDate, ts.period.end, ledger.isHoliday || (() => false));
       const nextRaw = n > 0 ? L.r2(Math.max(0, left) / n) : ts.nextAllowance;
-      out.nextAllowance = cp.nextLimit(ts.nextDate, nextRaw);
+      out.nextAllowance = cp.nextLimit(ts.nextDate, nextRaw, n);
     }
     return out;
   }
