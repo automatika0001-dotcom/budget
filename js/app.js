@@ -512,16 +512,15 @@
     // ---- buffer: building or refilling it, waiting for catch-up, or full (put aside)
     let bu = '';
     const held = L.num(ledger.bufferLeft), total = L.num(bf.total || bf.debt);
-    const back = held > 0.004 ? `<button class="link-btn" id="bfBack">Give it back to the budget</button>` : '';
     if (modeOn() === 'buffer' && cp0 && cp0.auto) bu += `<div class="kv-note">Buffer ${bf.builtOn ? 'refills' : 'starts'} once you are caught up. <button class="link-btn" id="bfEdit">Change</button></div>`;
     if (modeOn() === 'buffer' && cp) {
       const after = cp.eta ? cp.after : null; // back to the even pace (the buffer is put aside, not in it)
       bu += barHtml(bf.builtOn ? 'Refilling buffer' : 'Set aside', Math.min(total, bufHaveLive()), total, 'orange') +
         boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Done at', cp.eta ? `${dShort(cp.eta)}<span class="kv-sub">${days(cp.etaDays)}</span>` : 'never', cp.eta ? '' : 'bad'], after !== null ? ['After', `${money(after)}<span class="kv-sub">a day</span>`] : null]) +
-        `<button class="link-btn" id="bfEdit">Change</button>` + back;
+        `<button class="link-btn" id="bfEdit">Change</button>`;
     } else if (held > 0.004 || (modeOn() === 'buffer' && !(cp0 && cp0.auto))) {
       const lastIn = ((bf.holds || []).filter((h) => L.num(h.amount) > 0).slice(-1)[0] || {}).amount;
-      bu += barHtml(modeOn() === 'buffer' ? 'Buffer' : 'Buffer left', held, modeOn() === 'buffer' ? Math.max(held, total) : Math.max(held, L.num(lastIn)), 'orange') + back;
+      bu += barHtml(modeOn() === 'buffer' ? 'Buffer' : 'Buffer left', held, modeOn() === 'buffer' ? Math.max(held, total) : Math.max(held, L.num(lastIn)), 'orange');
     }
     return `<div class="card catchup-card">
       <div class="mode-row toggle"><span class="mode-name">Catch-up</span><input type="checkbox" id="cuOn" ${autoOn() ? 'checked' : ''}></div>${cu}
@@ -536,17 +535,16 @@
     const bs = $('#bfOn', v);
     if (bs) bs.onchange = () => {
       if (bs.checked) { bs.checked = false; bufCfg().total > 0 ? openBufferResume(ts) : openBuffer(ts, false); }
-      else { Object.assign(bufCfg(), { on: false, full: false, keep: false }); save(); render(); toast(L.num(ledger.bufferLeft) > 0.004 ? 'Buffer off: what is put aside stays until used or given back' : 'Buffer off'); }
+      else {
+        // off: what's put aside goes back into this month's budget
+        const bf = bufCfg(), left = L.r2(L.num(ledger.bufferLeft));
+        if (left > 0.004) bf.holds = (bf.holds || []).concat([{ date: today, amount: -left }]);
+        Object.assign(bf, { on: false, full: false, keep: false }); save(); render();
+        toast(left > 0.004 ? `Buffer off: ${money(left)} back in your budget` : 'Buffer off');
+      }
     };
     const be = $('#bfEdit', v); if (be) be.onclick = () => openBuffer(ts, true);
     const cs = $('#cuSet', v); if (cs) cs.onclick = () => openCatchupSet();
-    const bb = $('#bfBack', v);
-    if (bb) bb.onclick = () => {
-      const left = L.num(ledger.bufferLeft); if (!(left > 0)) return;
-      if (!confirm(`Give ${money(left)} back to this month's budget?`)) return;
-      const bf = bufCfg(); bf.holds = (bf.holds || []).concat([{ date: today, amount: -L.r2(left) }]); bf.keep = false; bf.on = false; bf.full = false; // given back: the buffer is off
-      save(); render(); toast(`${money(left)} back in your budget`);
-    };
   }
   // Catch-up: set the daily budget while catching up, or the number of days; the other follows as you type.
   // Each catch-up day pays back the even pace minus that day's budget, so days = behind / (pace - budget).
