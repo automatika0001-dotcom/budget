@@ -1475,6 +1475,12 @@
     }
     days = days.map(realDay); // over / under against the limit each day really had (catch-up included)
     const st = L.overUnderStats(days.filter((d) => d.date <= today));
+    // Daily budget over time: the budget each day really had (catch-up and buffer included), up to today,
+    // with what was spent that day. Holidays have no budget and are left out.
+    const limDays = days.filter((d) => d && d.date <= today && d.date >= ledger.statsFrom && !d.holiday);
+    const limVals = limDays.map((d) => L.r2(d.allow || 0));
+    const limHtml = limDays.length ? `<div class="card"><h2>Daily budget over time</h2><div class="chart-box"><canvas id="c5"></canvas></div>
+        ${boxesHtml([['Average', money(L.r2(limVals.reduce((a, x) => a + x, 0) / limVals.length))], ['Lowest', money(Math.min(...limVals))], ['Highest', money(Math.max(...limVals))]])}</div>` : '';
     const statExp = fixedOn() ? state.expenses : state.expenses.filter((e) => !isFixedE(e));
     const places = L.topPlaces(statExp, from > ledger.statsFrom ? from : ledger.statsFrom, to, state.settings.aliases, 0.01, window.Industry.brandKey);
     const placeTotal = places.reduce((s, p) => s + p.total, 0);
@@ -1511,6 +1517,7 @@
           const sub = held > 0.004 && up > 0.004 ? `${money(held)} put aside + ${money(up)} under pace` : held > 0.004 ? 'put aside' : 'under even pace';
           return boxesHtml([['Buffer now', `${money(all)}<span class="kv-sub">${sub}</span>`, all > 0.004 ? 'orange' : '']]);
         })()}</div>
+      ${limHtml}
       <div class="card"><h2>Where the money went</h2>
         ${places.length ? `<div class="chart-box pie"><canvas id="c2"></canvas></div>
         <div class="list" style="margin-top:10px">${places.map((p, i) => `<div class="row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${placeColor(p, i)};margin-right:8px"></i>${esc(p.name)}${p.other ? ` <span class="muted small">(${p.count} shops under 1%)</span>` : ''}</span><span class="num">${money(p.total)} <span class="muted small">${((p.total / placeTotal) * 100).toFixed(0)}%</span></span></div>`).join('')}</div>`
@@ -1542,6 +1549,17 @@
     base1.elements = { line: { spanGaps: false } };
     base1.scales.y.grace = '5%';
     ui.charts.c1 = new Chart($('#c1'), Object.assign(chart1, { options: base1 }));
+
+    if (limDays.length) {
+      const o5 = chartBase(); o5.elements = { line: { spanGaps: true } };
+      ui.charts.c5 = new Chart($('#c5'), {
+        data: { labels: limDays.map((d) => dShort(d.date)), datasets: [
+          { type: 'line', label: 'Daily budget', data: limVals, borderColor: css('--bad'), backgroundColor: css('--bad'), pointRadius: lastDot, borderWidth: 2, stepped: 'middle', order: 0 },
+          { type: 'bar', label: 'Spent', data: limDays.map((d) => L.r2(d.spent || 0)), backgroundColor: limDays.map((d) => (d.buf > 0.004 ? '#ffa94d' : d.spent > (d.allow || 0) + 0.004 ? css('--accent') : css('--accent-fill'))), borderRadius: 3, maxBarThickness: 18, order: 1 }
+        ] },
+        options: o5
+      });
+    }
 
     if (places.length) {
       ui.charts.c2 = new Chart($('#c2'), {
