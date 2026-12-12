@@ -1439,7 +1439,8 @@
           S += outOf(x);
           if (inPer) {
             P += plannedOf(x);
-            const avail = x.pool !== undefined ? x.pool - x.before : (x.allow || 0) * (x.budgetDaysLeft || 1);
+            // (a buffer draw pays that day's spending over its budget: it's part of that day's limit)
+            const avail = (x.pool !== undefined ? x.pool - x.before : (x.allow || 0) * (x.budgetDaysLeft || 1)) + L.num(x.buf);
             lastL = Sbefore + plannedOf(x) + Math.max(0, avail);
           }
           spentS.push(L.r2(S));
