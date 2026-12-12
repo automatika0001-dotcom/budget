@@ -1117,7 +1117,7 @@
       <div class="stat-grid">
         <div class="stat"><div class="k">Spent</div><div class="v num">${money(pf.spent)}</div></div>
         ${fixedOn() ? `<div class="stat"><div class="k">Income</div><div class="v num good">${money(pf.income)}</div></div>` : `<div class="stat"><div class="k">PRI</div><div class="v num ${pf.pri < 0 ? 'bad' : 'good'}">${money(pf.pri)}</div></div>`}
-        <div class="stat"><div class="k">${per.isCurrent ? 'Left' : 'Left over'}</div><div class="v num ${pf.left < 0 ? 'bad' : 'good'}">${signed(pf.left)}</div></div>
+        <div class="stat"><div class="k">${per.isCurrent ? 'Left' : 'Left over'}</div><div class="v num ${pf.left < 0 ? 'bad' : 'good'}">${signed(pf.left)}${pf.buf > 0.004 ? `<span class="kv-sub">${money(pf.buf)} in buffer</span>` : ''}</div></div>
       </div>` : ''}
       ${payToPayHtml()}
       <p class="small muted" style="text-align:center">Tap a day to see or add expenses.</p>`;
@@ -1218,25 +1218,46 @@
     const spentAll = L.r2(sum(exps, (e) => !isInvestExp(e)) + loss);
     const plannedPaid = sum(exps, (e) => !isInvestExp(e) && planned(e));
     const spentDaily = L.r2(spentAll - plannedPaid);
-    const pri = L.r2(income - saving - plannedPaid - held);
-    return { income, saving, held, pri, spent: fixedOn() ? spentAll : spentDaily, left: L.r2(pri - spentDaily) };
+    // Left comes from the budget itself, so it is what you really have: the money still free to spend after
+    // that day (savings, reserves, rent & utilities already off), plus any buffer put aside. "From before" is
+    // what was free the evening before the window began (an advance comes while last month's money is still
+    // running). Spending money of the window = Left + Spent, so Left is always that minus Spent.
+    const end = win.to < today ? win.to : today;
+    const open = freeAfter(L.addDays(win.from, -1)), left = freeAfter(end);
+    const bufNow = bufferAfter(end);
+    const pri = L.r2(left + spentDaily); // everything the window had for daily spending
+    const fresh = L.r2(pri - open);       // of which new money that came in during it
+    // rent on: income in, minus what went to savings, reserves, rent & utilities (and the like), minus spent = left
+    const other = L.r2(open + income - spentAll - left);
+    return { income, saving, held, pri, fresh, open, other, buf: bufNow, spent: fixedOn() ? spentAll : spentDaily, left };
   }
+  // Money free to spend after day d (that day's spending and holds done), buffer put aside included.
+  function dayRow(d) { return d && ledger.statsFrom && d >= ledger.statsFrom ? L.daysInRange(ledger, d, d, today)[0] : null; }
+  function freeAfter(d) {
+    const x = dayRow(d);
+    if (!x || x.pool === undefined) return 0;
+    // the pool is the morning's; a buffer draw comes back after the day, an end-of-day hold goes out (into the buffer)
+    return L.r2(x.pool + L.num(x.buf) - x.before - x.spent - L.num(x.bufEnd) + L.num(x.bufLeft));
+  }
+  function bufferAfter(d) { const x = dayRow(d); return x ? L.num(x.bufLeft) : 0; }
   function payToPayHtml() {
     const rows = [];
     for (const w of payWindows().reverse()) {
       const f = windowFigures(w);
       const line = (k, v, cls) => `<div class="p2p-line"><span>${k}</span><b class="num ${cls || ''}">${v}</b></div>`;
       const out = [];
+      if (Math.abs(f.open) > 0.004) out.push(line(`Left from before ${dShort(w.from)}`, signed(f.open)));
       if (fixedOn()) {
         out.push(line('Income', money(f.income), 'good'));
-        if (f.saving) out.push(line('Saving', signed(-f.saving)));
-        if (f.held) out.push(line('Reserved', signed(-f.held)));
+        if (Math.abs(f.other) > 0.004) out.push(line('Saved &amp; reserved', signed(-f.other)));
         out.push(line('Spent', money(f.spent)));
       } else {
-        out.push(line('PRI', money(f.pri), f.pri < 0 ? 'bad' : 'good'));
+        if (Math.abs(f.open) > 0.004) out.push(line('New money (PRI)', signed(f.fresh)));
+        out.push(line(Math.abs(f.open) > 0.004 ? 'PRI total' : 'PRI', money(f.pri), f.pri < 0 ? 'bad' : 'good'));
         out.push(line('Spent', money(f.spent)));
       }
       out.push(line(w.isCurrent ? 'Left' : 'Left over', signed(f.left), f.left < 0 ? 'bad' : 'good'));
+      if (f.buf > 0.004) out.push(line('of which in buffer', money(f.buf)));
       rows.push(`<div class="p2p-row${w.isCurrent ? ' now' : ''}"><div class="p2p-when">${dShort(w.from)} to ${dShort(w.to)}${w.isCurrent ? ' <span class="tag">now</span>' : ''}</div>
         <div class="p2p-list">${out.join('')}</div></div>`);
     }
