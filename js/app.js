@@ -401,7 +401,7 @@
         const first = !bf.builtOn;
         if (!bf.full) { bf.full = true; if (first) bf.builtOn = today; }
         bf.carried = 0;
-        save(); setTimeout(() => { try { toast(first ? 'Buffer full: put aside, pays for days you go over' : 'Buffer full again'); } catch (e) {} }, 0);
+        save(); setTimeout(() => { try { toast(first ? 'Buffer full: it pays for days you go over' : 'Buffer full again'); } catch (e) {} }, 0);
       }
       return null;
     }
@@ -515,7 +515,7 @@
     if (modeOn() === 'buffer' && cp0 && cp0.auto) bu += `<div class="kv-note">Buffer ${bf.builtOn ? 'refills' : 'starts'} once you are caught up. <button class="link-btn" id="bfEdit">Change</button></div>`;
     if (modeOn() === 'buffer' && cp) {
       const after = cp.eta ? cp.after : null; // back to the even pace (the buffer is put aside, not in it)
-      bu += barHtml(bf.builtOn ? 'Refilling buffer' : 'Set aside', Math.min(total, bufHaveLive()), total, 'orange') +
+      bu += barHtml(bf.builtOn ? 'Refilling buffer' : 'Building buffer', Math.min(total, bufHaveLive()), total, 'orange') +
         boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Done at', cp.eta ? `${dShort(cp.eta)}<span class="kv-sub">${days(cp.etaDays)}</span>` : 'never', cp.eta ? '' : 'bad'], after !== null ? ['After', `${money(after)}<span class="kv-sub">a day</span>`] : null]) +
         `<button class="link-btn" id="bfEdit">Change</button>`;
     } else if (held > 0.004 || (modeOn() === 'buffer' && !(cp0 && cp0.auto))) {
@@ -632,7 +632,7 @@
         const n = parseInt(di.value, 10) || 0, lo = fewest(), B = L.num(bi.value), G = L.num(gi.value);
         const badDays = need() > 0.004 && (!lo || n < lo), badBud = need() > 0.004 && B >= rate;
         di.classList.toggle('bad-input', badDays); bi.classList.toggle('bad-input', badBud);
-        hint.textContent = !(G > 0) ? '' : need() <= 0.004 ? 'You already have it: it is put aside right away' : lo ? `Fewest days: ${lo}` : 'Lower the minimum: it is at the even pace';
+        hint.textContent = !(G > 0) ? '' : need() <= 0.004 ? 'You already have it: it goes into the buffer right away' : lo ? `Fewest days: ${lo}` : 'Lower the minimum: it is at the even pace';
         go.disabled = !(G > 0) || badDays || badBud;
       };
       const fromDays = () => { const n = parseInt(di.value, 10) || 0; if (n >= 1) bi.value = budFor(Math.max(n, fewest() || n)); check(); };
@@ -1534,7 +1534,7 @@
         ${(() => { // your buffer right now: under the even pace, and any buffer put aside
           // one number: what's put aside plus what you're under the even pace (live)
           const up = underPaceLive(), held = L.num(ledger.bufferLeft), all = L.r2(up + held);
-          const sub = held > 0.004 && up > 0.004 ? `${money(held)} put aside + ${money(up)} under pace` : held > 0.004 ? 'put aside' : 'under even pace';
+          const sub = held > 0.004 && up > 0.004 ? `${money(held)} in buffer + ${money(up)} under pace` : held > 0.004 ? 'in buffer' : 'under even pace';
           return boxesHtml([['Buffer now', `${money(all)}<span class="kv-sub">${sub}</span>`, all > 0.004 ? 'orange' : '']]);
         })()}</div>
       ${limHtml}
