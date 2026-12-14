@@ -1531,11 +1531,10 @@
         <button class="icon-btn" id="stNext" ${ui.statsOffset >= 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>
       ${ledger.statsFrom > from ? `<div class="small muted" style="text-align:center">Statistics count from ${dLong(ledger.statsFrom)}</div>` : ''}
       <div class="card"><h2>Spending over time</h2><div class="chart-box"><canvas id="c1"></canvas></div>
-        ${(() => { // your buffer right now: under the even pace, and any buffer put aside
-          // one number: what's put aside plus what you're under the even pace (live)
-          const up = underPaceLive(), held = L.num(ledger.bufferLeft), all = L.r2(up + held);
-          const sub = held > 0.004 && up > 0.004 ? `${money(held)} in buffer + ${money(up)} under pace` : held > 0.004 ? 'in buffer' : 'under even pace';
-          return boxesHtml([['Buffer now', `${money(all)}<span class="kv-sub">${sub}</span>`, all > 0.004 ? 'orange' : '']]);
+        ${(() => { // your buffer right now: how much you're under the even pace, nothing else
+          // (money the buffer holds from earlier is unspent money too, so it's part of that same figure)
+          const all = bufHaveLive();
+          return boxesHtml([['Buffer now', `${money(all)}<span class="kv-sub">under even pace</span>`, all > 0.004 ? 'orange' : '']]);
         })()}</div>
       ${limHtml}
       <div class="card"><h2>Where the money went</h2>
