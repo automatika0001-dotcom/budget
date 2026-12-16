@@ -1223,16 +1223,16 @@
     // what was free the evening before the window began (an advance comes while last month's money is still
     // running). Spending money of the window = Left + Spent, so Left is always that minus Spent.
     const end = win.to < today ? win.to : today;
-    const open = freeAfter(L.addDays(win.from, -1)), left = freeAfter(end);
+    // what was left when an earlier budget month ended inside the window went to that month's savings: it's not
+    // part of this window's money, so it comes off what was left from before (not off this window's income)
+    const monthEnd = L.r2(ledger.periods.reduce((a, p) => (p.end >= win.from && p.end < end ? a + L.num(p.toSavings) : a), 0));
+    const open = L.r2(freeAfter(L.addDays(win.from, -1)) - monthEnd), left = freeAfter(end);
     const bufNow = bufferAfter(end);
     const pri = L.r2(left + spentDaily); // everything the window had for daily spending
     const fresh = L.r2(pri - open);       // of which new money that came in during it
     // rent on: income in, minus what went to savings, reserves, rent & utilities (and the like), minus spent = left
     const other = L.r2(open + income - spentAll - left);
-    // savings that came off in the window: the monthly saving (with its salary) and what was left when a budget
-    // month ended inside it (after the buffer took what it needed)
-    const monthEnd = L.r2(ledger.periods.reduce((a, p) => (p.end >= win.from && p.end < end ? a + L.num(p.toSavings) : a), 0));
-    const savings = L.r2(saving + monthEnd);
+    const savings = L.r2(saving); // this window's own monthly saving only
     return { income, saving, savings, held, pri, fresh, open, other, buf: bufNow, spent: fixedOn() ? spentAll : spentDaily, left };
   }
   // Money free to spend after day d (that day's spending and holds done), buffer put aside included.
