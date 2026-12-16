@@ -72,6 +72,49 @@
     return { start, end: addDays(next, -1), next };
   }
 
+  // A budget month starts when its advance arrives (up to 15 days before pay day), or on pay day when there is
+  // none. shifts: { payDate: advanceDate }. The app's first month keeps its pay-day end (its start balance was set
+  // against it), so an advance only moves a pay day whose month before began on or after the start date.
+  // An advance that hasn't come yet is expected on the same day of the month as the last one (while that day is
+  // still ahead): the running month is planned to end the day before it. If it doesn't come, the month simply
+  // runs on to pay day.
+  function advanceShifts(state, today) {
+    // (advanceFrom: months already running when this rule came in keep their pay-day ends; rebalances typed in
+    // them were against those months, so only advances from that day on move a month's start)
+    const s = state.settings || {}, payDay = s.payDay || 1, sd = s.startDate || '', from = s.advanceFrom || '', shifts = {};
+    let last = null;
+    for (const it of state.incomes || []) {
+      if (!it || it.ignored || !it.date || incomeKind(it) !== 'advance') continue;
+      const p = periodFor(it.date, payDay), P = p.next;
+      if (diffDays(it.date, P) > EARLY_ADVANCE_DAYS) continue;
+      if (!last || it.date > last) last = it.date;
+      if (it.date < from || p.start < sd) continue;
+      if (!shifts[P] || it.date < shifts[P]) shifts[P] = it.date;
+    }
+    if (last && today) {
+      const day = +last.slice(8, 10), p0 = periodFor(today, payDay);
+      for (const P of [p0.next, periodFor(p0.next, payDay).next]) {
+        if (shifts[P] || P < from) continue;
+        const d = parse(P); let y = d.getUTCFullYear(), m = d.getUTCMonth();
+        if (day >= d.getUTCDate()) { m--; if (m < 0) { m = 11; y--; } }
+        const pred = ymd(new Date(Date.UTC(y, m, Math.min(day, daysInMonth(y, m)))));
+        if (pred > today && pred >= from && diffDays(pred, P) <= EARLY_ADVANCE_DAYS) shifts[P] = pred;
+      }
+    }
+    return shifts;
+  }
+  /** Budget month containing s, with months starting at their advance (see advanceShifts). pay: its pay date. */
+  function periodForS(s, payDay, shifts) {
+    const p = periodFor(s, payDay);
+    if (!shifts) return Object.assign(p, { pay: p.start });
+    const st = shifts[p.start] || p.start, nx = shifts[p.next] || p.next;
+    if (s >= nx) {
+      const q = periodFor(p.next, payDay), nn = shifts[q.next] || q.next;
+      return { start: nx, end: addDays(nn, -1), next: nn, pay: q.start };
+    }
+    return { start: st, end: addDays(nx, -1), next: nx, pay: p.start };
+  }
+
   /** Income kind: 'salary' (final salary), 'advance' (part of salary paid early) or 'other'. */
   // Salary and advance are recognised from the payer and the bank text ("Darba alga par 09.2026", "Avanss").
   function textKind(i) {
@@ -93,7 +136,7 @@
   // A salary paid up to 7 days before pay day (pay day on a weekend or holiday) is next month's money.
   // An advance is money you can spend from the day it arrives, so it always counts on its own date.
   // (The Stats "advance to next pay day" view still starts at an early advance, see payRange.)
-  const EARLY_SALARY_DAYS = 7, EARLY_ADVANCE_DAYS = 15;
+  var EARLY_SALARY_DAYS = 7, EARLY_ADVANCE_DAYS = 15;
   function budgetDateOf(it, payDay) {
     if (incomeKind(it) !== 'salary') return it.date;
     const next = periodFor(it.date, payDay).next;
@@ -135,13 +178,14 @@
     // A locked month only counts what it held when it was locked. Anything dated inside it that it didn't
     // include (a late bank booking, an entry added afterwards) counts in the next open month instead, on the
     // day it was added, so no money is ever lost.
-    const lateMove = makeLateMover(closed, payDay, today);
+    const shifts = advanceShifts(state, today), PF = (d) => periodForS(d, payDay, shifts);
+    const lateMove = makeLateMover(closed, payDay, today, shifts);
     const incomesB = (state.incomes || []).filter((i) => !i.ignored)
       .map((i) => lateMove(Object.assign({}, i, { bdate: budgetDateOf(i, payDay) }), 'i', 'bdate'));
     const allExp = (state.expenses || []).filter((e) => !e.ignored).map((e) => lateMove(Object.assign({}, e), 'e', 'date'));
     // Short-term investments: money put in counts as spending until a payout from the chosen sources pays it
     // back. Then the paid-back part stops counting as spending, and only the profit counts as income.
-    const invest = applyInvestments(allExp, incomesB, (opts && opts.isInvestExp) || (() => false), (opts && opts.isInvestInc) || (() => false), closed, payDay, today);
+    const invest = applyInvestments(allExp, incomesB, (opts && opts.isInvestExp) || (() => false), (opts && opts.isInvestInc) || (() => false), closed, payDay, today, shifts);
     // Reserved money: taken out of what's available from the day it is reserved until it is paid or cancelled
     // (not spending). When paid, the reserve is given back and the real payments count instead, whatever they
     // came to. Payments linked to a paid reserve come off the month's money but aren't that day's spending.
@@ -181,7 +225,7 @@
     let carry = num(s.openingCarry);
     let bufLeft = 0, bufMorning = 0; // buffer money still put aside (carried from month to month); this morning's
     if (!s.startDate || s.startDate > today) return { periods, savedTotal, current: null, spentByDay, fixedByDay, incomeByDay, adjByDay, more, statsFrom, isHoliday };
-    let p = periodFor(s.startDate, payDay);
+    let p = PF(s.startDate);
     let guard = 0;
     while (p.start <= today && guard++ < 1200) {
       const isCurrent = today >= p.start && today <= p.end;
@@ -194,7 +238,7 @@
         else for (const m of [bufHolds, bufHoldsEnd]) for (const d in m) if (d >= per.start && d <= per.end) bufLeft = Math.max(0, r2(bufLeft + m[d])); // locked before buffers had draws
         savedTotal += num(per.saved);
         periods.push(per);
-        p = periodFor(p.next, payDay);
+        p = PF(p.next);
         continue;
       }
       // Salary rules: an advance is part of the salary, so until the final salary arrives the
@@ -215,6 +259,13 @@
         }
         let income = r2(salary + advance + other), incomeExpected = false, salaryToCome = 0;
         if (exp > 0 && !hasSalary && advance < exp) { incomeExpected = true; salaryToCome = r2(exp - advance); income = r2(other + exp); }
+        else if (!hasSalary && p.pay && p.start < p.pay && advance > 0) {
+          // a month opened by its advance: the salary (as much as the last one) is still to come this month,
+          // so the month is planned with it from day one
+          let ls = 0, ld = '';
+          for (const it of incomesB) if (incomeKind(it) === 'salary' && it.bdate < p.start && it.bdate > ld) { ld = it.bdate; ls = num(it.amount); }
+          if (ls > 0) { incomeExpected = true; salaryToCome = r2(ls); income = r2(salary + advance + other + ls); }
+        }
         return { income, incomeExpected, salaryToCome, advance };
       };
       const { income, incomeExpected, salaryToCome, advance } = incomeOf();
@@ -296,7 +347,7 @@
       }
       savedTotal += per.saved;
       periods.push(per);
-      p = periodFor(p.next, payDay);
+      p = PF(p.next);
     }
     return { periods, savedTotal: r2(savedTotal), current: periods.find((x) => x.isCurrent) || null, spentByDay, fixedByDay, incomeByDay, adjByDay, more, statsFrom, isHoliday, items: { exp: allExp, inc: incomesB }, invest, bufferLeft: r2(bufLeft), bufferMorning: r2(bufMorning) };
   }
@@ -312,10 +363,10 @@
    *    instead (same total, nothing counted twice).
    * Returns { exps, pays } with the details for showing them.
    */
-  function applyInvestments(exps, incs, isInvE, isInvI, closed, payDay, today) {
+  function applyInvestments(exps, incs, isInvE, isInvI, closed, payDay, today, shifts) {
     const lockedAt = (d) => {
       for (const k in closed) {
-        const c = closed[k], pp = c && c.start ? periodFor(c.start, payDay) : null;
+        const c = closed[k], pp = c && c.start ? periodForS(c.start, payDay, shifts) : null;
         if (pp && c.per && pp.start === c.start && pp.end === c.end && today > c.end && d >= c.start && d <= c.end) return true;
       }
       return false;
@@ -376,10 +427,10 @@
     const t = createdAt(x);
     return !(t > 0 && t < Infinity && c.lockedAt && t >= parse(c.lockedAt).getTime() + 86400000);
   }
-  function makeLateMover(closed, payDay, today) {
+  function makeLateMover(closed, payDay, today, shifts) {
     const locks = [];
     for (const k in closed) {
-      const c = closed[k], p = c && c.start ? periodFor(c.start, payDay) : null;
+      const c = closed[k], p = c && c.start ? periodForS(c.start, payDay, shifts) : null;
       if (p && c.per && p.start === c.start && p.end === c.end && today > c.end) locks.push(c);
     }
     if (!locks.length) return (x) => x;
@@ -391,7 +442,7 @@
       const added = t > 0 && t < Infinity ? todayStr(new Date(t)) : null;
       // walk to the next month that is open (or whose lock did include it)
       for (let g = 0; g < 600; g++) {
-        const p = periodFor(c.end, payDay), n = periodFor(p.next, payDay);
+        const p = periodForS(c.end, payDay, shifts), n = periodForS(p.next, payDay, shifts);
         const nc = lockAt(n.start);
         if (nc && lockHas(nc, x, kind)) { x[field] = n.start; x.lateFrom = x.lateFrom || x.date; return x; }
         if (!nc) {
@@ -693,17 +744,10 @@
    * was paid early (before pay day), the window starts on the day it was paid and still runs to the next
    * month's pay day.
    */
-  function payRange(state, date) {
-    const payDay = state.settings.payDay || 1;
-    const p = periodFor(date, payDay);
-    let from = p.start;
-    for (const it of state.incomes || []) {
-      if (it.ignored || it.date >= p.start) continue;
-      const k = incomeKind(it);
-      const early = k === 'salary' ? budgetDateOf(it, payDay) === p.start : k === 'advance' && diffDays(it.date, p.start) <= EARLY_ADVANCE_DAYS;
-      if (early && it.date < from) from = it.date;
-    }
-    return { from, start: p.start, end: p.end, next: p.next };
+  function payRange(state, date, today) {
+    // the budget month itself: it starts when its advance arrives (see advanceShifts)
+    const p = periodForS(date, state.settings.payDay || 1, advanceShifts(state, today));
+    return { from: p.start, start: p.start, end: p.end, next: p.next, pay: p.pay };
   }
 
   /** Months that ended at least `graceDays` ago (late bank bookings get a few days) and aren't locked yet. */
@@ -1023,7 +1067,7 @@
 
   const api = {
     TAX2026, salaryNet, r2, num,
-    pad, ymd, parse, addDays, diffDays, daysInMonth, todayStr, periodFor,
+    pad, ymd, parse, addDays, diffDays, daysInMonth, todayStr, periodFor, periodForS, advanceShifts,
     incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupDays, addBudgetDays, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, todayStatus, daysInRange, overUnderStats, rebalanceDelta, projectGoal,
     cleanPlace, topPlaces, txId, mapTransaction, mergeStaleLinks, matchesIgnore, parseAmount, parsePaymentNotification, findDuplicateForBank, findDuplicateForLive, applyBankTransactions
   };

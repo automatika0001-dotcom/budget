@@ -573,11 +573,26 @@ t('shops: same shop in different spellings is one; Other only holds shops under 
 console.log('places tests passed');
 
 // ---- payday to payday window ----
-t('payday to payday starts at an early advance and runs to the next month\'s pay day', () => {
+t('a budget month starts at its advance and runs to the next month\'s advance or pay day', () => {
   const st2 = { settings: { payDay: 17 }, incomes: [{ id: 'a', date: '2026-10-05', amount: 250, source: 'SIMPLEX', note: 'Avanss: Darba algas avanss' }] };
-  assert.deepStrictEqual(L.payRange(st2, '2026-11-04'), { from: '2026-10-05', start: '2026-10-17', end: '2026-11-16', next: '2026-11-17' });
+  assert.deepStrictEqual(L.payRange(st2, '2026-11-04'), { from: '2026-10-05', start: '2026-10-05', end: '2026-11-16', next: '2026-11-17', pay: '2026-10-17' });
+  assert.strictEqual(L.payRange(st2, '2026-10-04').end, '2026-10-04', 'the month before ends the day before the advance');
   assert.strictEqual(L.payRange({ settings: { payDay: 17 }, incomes: [] }, '2026-11-04').from, '2026-10-17');
   assert.strictEqual(L.payRange({ settings: { payDay: 17 }, incomes: [{ id: 'b', date: '2026-10-08', amount: 50, source: 'Gift', note: '' }] }, '2026-11-04').from, '2026-10-17');
+});
+t('the month before an advance ends when it arrives: its leftover goes to savings, the new month has the advance', () => {
+  const st3 = { settings: { payDay: 17, monthlySaving: 0, startDate: '2026-09-17', statsFrom: '2026-09-17', useExpected: false }, adjustments: [], reserves: [],
+    incomes: [{ id: 's', date: '2026-09-17', amount: 1000, source: 'SIMPLEX', note: 'Darba alga' }, { id: 'a', date: '2026-10-05', amount: 250, source: 'SIMPLEX', note: 'Avanss' }],
+    expenses: [{ id: 'e', date: '2026-10-01', amount: 100, place: 'Shop' }, { id: 'f', date: '2026-10-06', amount: 20, place: 'Shop' }] };
+  const lg = L.buildLedger(st3, '2026-10-10');
+  assert.strictEqual(lg.periods[0].end, '2026-10-04');
+  near(lg.periods[0].toSavings, 900, 'left when the advance came is saved');
+  assert.strictEqual(lg.current.start, '2026-10-05');
+  near(lg.current.leftover, 1230, 'advance plus the salary still to come (as much as the last) minus what was spent');
+  assert.strictEqual(lg.current.incomeExpected, true); near(lg.current.salaryToCome, 1000, 'salary to come');
+  const st4 = JSON.parse(JSON.stringify(st3)); st4.incomes.push({ id: 's2', date: '2026-10-16', amount: 900, source: 'SIMPLEX', note: 'Darba alga' });
+  near(L.buildLedger(st4, '2026-10-20').current.leftover, 1130, 'once the salary is in, it counts as it came');
+  assert.strictEqual(L.buildLedger(st3, '2026-10-10').current.end, '2026-11-04', 'planned to end the day before the next advance is due');
 });
 console.log('pay range tests passed');
 

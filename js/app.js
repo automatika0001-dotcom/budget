@@ -54,6 +54,8 @@
       (out.incomes || []).forEach((i) => { if (i.bankId && !i.edited && i.kind === 'salary' && !L.textKind(i)) i.kind = guessKind(Object.assign({}, i, { kind: 'other' }), out.settings, out.incomes); });
       out.settings.kindFix1 = true;
     }
+    // v1.46: budget months start when the advance arrives, for advances from now on (see advanceShifts)
+    if (out.settings.startDate && !out.settings.advanceFrom) out.settings.advanceFrom = L.todayStr();
     // v1.43: a full buffer stays on (kept full, refilled when used). Built ones from before were switched off.
     { const b = out.settings.buffer;
       if (b && b.keep && !b.on && L.num(b.total) > 0 && !b.bufV4) { b.on = true; b.waiting = false; b.full = true; b.start = b.refilledTo ? L.addDays(b.refilledTo, 1) : L.todayStr(); }
@@ -1185,8 +1187,8 @@
   function payWindows() {
     const starts = ledger.periods.map((p) => p.start);
     const cur = ledger.current;
-    if (cur) { const nx = L.addDays(cur.end, 1); if (L.payRange(state, nx).from <= today) starts.push(nx); } // next month already opened by its advance
-    const w = starts.map((st) => { const r = L.payRange(state, st); return { start: st, from: r.from, end: r.end }; });
+    if (cur) { const nx = L.addDays(cur.end, 1); if (L.payRange(state, nx, today).from <= today) starts.push(nx); } // next month already opened by its advance
+    const w = starts.map((st) => { const r = L.payRange(state, st, today); return { start: st, from: r.from, end: r.end }; });
     for (let k = 0; k < w.length; k++) w[k].to = k + 1 < w.length ? L.addDays(w[k + 1].from, -1) : w[k].end;
     // only whole windows: one that began before the app's first day would miss its start money
     const first = ledger.statsFrom || state.settings.startDate;
@@ -1209,7 +1211,8 @@
     // the month's saving comes off once its salary is in (that month's saving, as the budget had it)
     const per = ledger.periods.find((p) => p.start === win.start);
     const hasSalary = incs.some((i) => L.incomeKind(i) === 'salary');
-    const saving = hasSalary ? L.num(per ? per.saving : state.settings.monthlySaving) : 0;
+    // (a window that is a budget month: the saving the budget took off, from its first day)
+    const saving = per ? L.num(per.saving) : hasSalary ? L.num(state.settings.monthlySaving) : 0;
     const held = L.r2((state.reserves || []).reduce((a, r) => {
       if (!r || !r.date || r.date < win.from || r.date > to) return a;
       const rel = L.releaseDateOf(r); return rel && rel <= to ? a : a + L.num(r.amount);
@@ -1226,7 +1229,11 @@
     // what was left when an earlier budget month ended inside the window went to that month's savings: it's not
     // part of this window's money, so it comes off what was left from before (not off this window's income)
     const monthEnd = L.r2(ledger.periods.reduce((a, p) => (p.end >= win.from && p.end < end ? a + L.num(p.toSavings) : a), 0));
-    const open = L.r2(freeAfter(L.addDays(win.from, -1)) - monthEnd), left = freeAfter(end);
+    // a window that is a budget month (the usual case: both start at the advance) only brings in what the month
+    // before handed over: its buffer and any overspend (its leftover went to the buffer and savings)
+    const own = ledger.periods.find((p) => p.start === win.from);
+    const open = own && ledger.periods[0] !== own ? L.r2(L.num(own.carryIn) + L.num(own.bufStart)) : L.r2(freeAfter(L.addDays(win.from, -1)) - monthEnd);
+    const left = freeAfter(end);
     const bufNow = bufferAfter(end);
     const pri = L.r2(left + spentDaily); // everything the window had for daily spending
     const fresh = L.r2(pri - open);       // of which new money that came in during it
@@ -1250,7 +1257,7 @@
       const f = windowFigures(w);
       const line = (k, v, cls) => `<div class="p2p-line"><span>${k}</span><b class="num ${cls || ''}">${v}</b></div>`;
       const out = [];
-      if (Math.abs(f.open) > 0.004) out.push(line(`Left from before ${dShort(w.from)}`, signed(f.open)));
+      if (Math.abs(f.open) > 0.004) out.push(line(f.open < 0 ? 'Overspent last month' : 'Buffer from last month', signed(f.open)));
       if (fixedOn()) {
         out.push(line('Income', money(f.income), 'good'));
         if (f.savings > 0.004) out.push(line('Savings', signed(-f.savings)));
@@ -1417,7 +1424,7 @@
       ui.statsOffset = idx - (ledger.periods.length - 1);
       const per = ledger.periods[idx];
       // Pay to pay: from an early advance (or salary) if this month had one, to the day before next pay day.
-      const pr = L.payRange(state, per.start);
+      const pr = L.payRange(state, per.start, today);
       from = pr.from; to = per.end; label = `${dShort(from)} to ${dShort(per.end)}`;
       days = L.daysInRange(ledger, from, to, today);
       const byDate = Object.fromEntries(days.map((d) => [d.date, d]));
@@ -2075,7 +2082,7 @@
     const label = bankLabel();
     const lastBk = bkmeta.lastOkMs ? `${dShort(L.todayStr(new Date(bkmeta.lastOkMs)))} ${new Date(bkmeta.lastOkMs).toTimeString().slice(0, 5)}` : 'never';
     openSheet(`<h3>Settings</h3>
-      <div class="field"><label>Pay day</label><input id="stPay" inputmode="numeric" value="${s.payDay}"><div class="hint">Budget months run from this day to the day before the next pay day.</div></div>
+      <div class="field"><label>Pay day</label><input id="stPay" inputmode="numeric" value="${s.payDay}"><div class="hint">A budget month starts on this day, or on the day its advance arrives (up to 15 days before).</div></div>
       <div class="field"><label>Budget start date</label><input id="stStart" type="date" value="${s.startDate || today}"><div class="hint">Months before this are ignored.</div></div>
       <div class="field"><label>Statistics start date</label><input id="stStats" type="date" value="${s.statsFrom || s.startDate || today}"><div class="hint">Days before this don't count in any graph or average.</div></div>
       <div class="field"><label>Opening carry, ${SYM} (negative = debt to make up)</label><input id="stCarry" inputmode="decimal" value="${s.openingCarry || 0}"></div>
