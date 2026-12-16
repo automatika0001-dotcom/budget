@@ -1116,7 +1116,7 @@
       ${pf ? `<div class="small muted" style="text-align:center;margin:4px 0 -2px">${dShort(per.from)} to ${dShort(per.to)}</div>
       <div class="stat-grid">
         <div class="stat"><div class="k">Spent</div><div class="v num">${money(pf.spent)}</div></div>
-        ${fixedOn() ? `<div class="stat"><div class="k">Income</div><div class="v num good">${money(pf.income)}</div></div>` : `<div class="stat"><div class="k">PRI</div><div class="v num ${pf.pri < 0 ? 'bad' : 'good'}">${money(pf.pri)}</div></div>`}
+        ${fixedOn() ? `<div class="stat"><div class="k">Income</div><div class="v num good">${money(pf.income)}</div></div>` : `<div class="stat"><div class="k">PRSI</div><div class="v num ${pf.pri < 0 ? 'bad' : 'good'}">${money(pf.pri)}</div></div>`}
         <div class="stat"><div class="k">${per.isCurrent ? 'Left' : 'Left over'}</div><div class="v num ${pf.left < 0 ? 'bad' : 'good'}">${signed(pf.left)}${pf.buf > 0.004 ? `<span class="kv-sub">${money(pf.buf)} in buffer</span>` : ''}</div></div>
       </div>` : ''}
       ${payToPayHtml()}
@@ -1134,8 +1134,8 @@
   // arrives in (it pays for that month's last days).
   //  - Rent & utilities on: Income, what came from last month, saving, rebalances, money still reserved and
   //    still invested, Spent (everything else that went out), Left.
-  //  - Off: PRI (the month's money after rent, utilities, excluded costs, reserves and investments still out),
-  //    Spent (daily spending only), Left. PRI minus Spent is always Left.
+  //  - Off: PRSI (the month's money after rent, utilities, excluded costs, reserves and investments still out),
+  //    Spent (daily spending only), Left. PRSI minus Spent is always Left.
   // ---- incoming money: income or not ----
   // Salary and advance always count as income; investment payouts count only by their P&L. Everything else
   // (transfers from people, cash put in at an ATM...) counts as income unless you sorted that payer out.
@@ -1180,7 +1180,7 @@
 
   // ---- pay windows: from the advance (when there is one) to the day before the next one ----
   // A pay month starts with its first money: an advance paid before pay day (up to 15 days early) opens it,
-  // else pay day itself. It runs to the day before the next one starts. Income, spending and PRI in the
+  // else pay day itself. It runs to the day before the next one starts. Income, spending and PRSI in the
   // Calendar and in Payday to payday use these windows.
   function payWindows() {
     const starts = ledger.periods.map((p) => p.start);
@@ -1193,8 +1193,8 @@
     return w.filter((x) => x.from >= first && x.from <= today).map((x) => Object.assign(x, { isCurrent: x.from <= today && today <= x.to }));
   }
   // Figures of a window. Rent & utilities on: Income (see countsAsIncome; investments by their P&L), Spent
-  // (everything out), Left. Off: PRI (that income after the monthly saving, rent, utilities, excluded costs,
-  // payments from reserves and money still reserved), Spent (daily spending), Left. PRI minus Spent is Left.
+  // (everything out), Left. Off: PRSI (that income after the monthly saving, rent, utilities, excluded costs,
+  // payments from reserves and money still reserved), Spent (daily spending), Left. PRSI minus Spent is Left.
   function windowFigures(win) {
     const to = win.to < today ? win.to : today;
     const inR = (x) => !x.ignored && x.date >= win.from && x.date <= to;
@@ -1229,7 +1229,11 @@
     const fresh = L.r2(pri - open);       // of which new money that came in during it
     // rent on: income in, minus what went to savings, reserves, rent & utilities (and the like), minus spent = left
     const other = L.r2(open + income - spentAll - left);
-    return { income, saving, held, pri, fresh, open, other, buf: bufNow, spent: fixedOn() ? spentAll : spentDaily, left };
+    // savings that came off in the window: the monthly saving (with its salary) and what was left when a budget
+    // month ended inside it (after the buffer took what it needed)
+    const monthEnd = L.r2(ledger.periods.reduce((a, p) => (p.end >= win.from && p.end < end ? a + L.num(p.toSavings) : a), 0));
+    const savings = L.r2(saving + monthEnd);
+    return { income, saving, savings, held, pri, fresh, open, other, buf: bufNow, spent: fixedOn() ? spentAll : spentDaily, left };
   }
   // Money free to spend after day d (that day's spending and holds done), buffer put aside included.
   function dayRow(d) { return d && ledger.statsFrom && d >= ledger.statsFrom ? L.daysInRange(ledger, d, d, today)[0] : null; }
@@ -1249,11 +1253,14 @@
       if (Math.abs(f.open) > 0.004) out.push(line(`Left from before ${dShort(w.from)}`, signed(f.open)));
       if (fixedOn()) {
         out.push(line('Income', money(f.income), 'good'));
-        if (Math.abs(f.other) > 0.004) out.push(line('Saved &amp; reserved', signed(-f.other)));
+        if (f.savings > 0.004) out.push(line('Savings', signed(-f.savings)));
+        const rr = L.r2(f.other - f.savings);
+        if (Math.abs(rr) > 0.004) out.push(line('Reserves &amp; other', signed(-rr)));
         out.push(line('Spent', money(f.spent)));
       } else {
-        if (Math.abs(f.open) > 0.004) out.push(line('New money (PRI)', signed(f.fresh)));
-        out.push(line(Math.abs(f.open) > 0.004 ? 'PRI total' : 'PRI', money(f.pri), f.pri < 0 ? 'bad' : 'good'));
+        out.push(line('Income after rent &amp; reserves', signed(L.r2(f.fresh + f.savings))));
+        if (f.savings > 0.004) out.push(line('Savings', signed(-f.savings)));
+        out.push(line('PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good'));
         out.push(line('Spent', money(f.spent)));
       }
       out.push(line(w.isCurrent ? 'Left' : 'Left over', signed(f.left), f.left < 0 ? 'bad' : 'good'));
