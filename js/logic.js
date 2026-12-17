@@ -91,6 +91,20 @@
       if (it.date < from || p.start < sd) continue;
       if (!shifts[P] || it.date < shifts[P]) shifts[P] = it.date;
     }
+    // Pay day came but the pay hasn't landed (no advance opened the month either): the month before runs on
+    // until it does (a week at most), on what is left of it, then the buffer. A salary that lands late opens
+    // the new month on its own day.
+    for (const it of state.incomes || []) {
+      if (!it || it.ignored || !it.date || it.date < from || incomeKind(it) !== 'salary') continue;
+      const P = periodFor(it.date, payDay).start;
+      if (it.date > P && diffDays(P, it.date) <= LATE_PAY_DAYS && P > sd && !shifts[P] && !hasPay(state, P, it.date)) shifts[P] = it.date;
+    }
+    if (today) {
+      const P = periodFor(today, payDay).start;
+      // (only for someone who gets a salary: last month's landed)
+      const prev = periodFor(addDays(P, -1), payDay).start;
+      if (P >= from && P > sd && !shifts[P] && diffDays(P, today) <= LATE_PAY_DAYS && !hasPay(state, P, today) && hasPay(state, prev, P)) shifts[P] = addDays(today, 1);
+    }
     if (last && today) {
       const day = +last.slice(8, 10), p0 = periodFor(today, payDay);
       for (const P of [p0.next, periodFor(p0.next, payDay).next]) {
@@ -103,11 +117,20 @@
     }
     return shifts;
   }
+  // salary that counts for pay date P landed before `upTo` (early ones up to a week before; later ones after P
+  // but before upTo; strictly a different month's salary isn't counted)
+  function hasPay(state, P, upTo) {
+    return (state.incomes || []).some((it) => it && !it.ignored && it.date && incomeKind(it) === 'salary' && it.date < upTo && diffDays(it.date, P) <= EARLY_SALARY_DAYS && diffDays(P, it.date) <= LATE_PAY_DAYS);
+  }
   /** Budget month containing s, with months starting at their advance (see advanceShifts). pay: its pay date. */
   function periodForS(s, payDay, shifts) {
     const p = periodFor(s, payDay);
     if (!shifts) return Object.assign(p, { pay: p.start });
     const st = shifts[p.start] || p.start, nx = shifts[p.next] || p.next;
+    if (s < st) { // pay came late: still the month before
+      const q = periodFor(addDays(p.start, -1), payDay);
+      return { start: shifts[q.start] || q.start, end: addDays(st, -1), next: st, pay: q.start };
+    }
     if (s >= nx) {
       const q = periodFor(p.next, payDay), nn = shifts[q.next] || q.next;
       return { start: nx, end: addDays(nn, -1), next: nn, pay: q.start };
@@ -136,7 +159,7 @@
   // A salary paid up to 7 days before pay day (pay day on a weekend or holiday) is next month's money.
   // An advance is money you can spend from the day it arrives, so it always counts on its own date.
   // (The Stats "advance to next pay day" view still starts at an early advance, see payRange.)
-  var EARLY_SALARY_DAYS = 7, EARLY_ADVANCE_DAYS = 15;
+  var EARLY_SALARY_DAYS = 7, EARLY_ADVANCE_DAYS = 15, LATE_PAY_DAYS = 7;
   function budgetDateOf(it, payDay) {
     if (incomeKind(it) !== 'salary') return it.date;
     const next = periodFor(it.date, payDay).next;
@@ -245,7 +268,6 @@
       // expected salary is still used (advance counts toward it). Other income adds on top.
       // `before` (a time) limits it to entries that already existed then; used to replay rebalances.
       const exp = s.useExpected ? num(s.expectedNet) : 0;
-      const payWait = addDays(p.pay || p.start, 7); // a salary landing up to a week after pay day counts from the month's start
       // Was this entry already part of the picture when the rebalance (made at time t on day d) was typed?
       // Bank money dated before that day was already in the account; anything else counts if it existed then.
       let rbDay = null;
@@ -260,17 +282,13 @@
         }
         let income = r2(salary + advance + other), incomeExpected = false, salaryToCome = 0;
         if (exp > 0 && !hasSalary && advance < exp) { incomeExpected = true; salaryToCome = r2(exp - advance); income = r2(other + exp); }
-        else if (!hasSalary && today <= payWait) {
-          // the salary is still to come: a month opened by its advance, or pay day came and the pay hasn't
-          // landed yet (it gets a week). The month is planned with it (as much as the last one) from day one,
-          // so the budget keeps working until it arrives.
-          let ls = 0, ld = '';
-          for (const it of incomesB) if (incomeKind(it) === 'salary' && it.bdate < p.start && it.bdate > ld) { ld = it.bdate; ls = num(it.amount); }
-          if (ls > 0) { incomeExpected = true; salaryToCome = r2(ls); income = r2(salary + advance + other + ls); }
-        }
-        return { income, incomeExpected, salaryToCome, advance };
+        return { income, incomeExpected, salaryToCome, advance, hasSalary };
       };
-      const { income, incomeExpected, salaryToCome, advance } = incomeOf();
+      const { income, incomeExpected, salaryToCome, advance, hasSalary } = incomeOf();
+      // The monthly saving comes off the salary: a month opened by its advance takes it the day the salary lands
+      // (none while it hasn't), so the days before only have the money that is really there.
+      const salDay = hasSalary ? incomesB.filter((it) => incomeKind(it) === 'salary' && it.bdate >= p.start && it.bdate <= p.end && it.bdate <= today).map((it) => it.bdate).sort()[0] : null;
+      const Sp = hasSalary || incomeExpected || !(p.pay && p.start < p.pay) ? S : 0;
       // The month's money grows as income arrives: each payment counts from its own day, not from the
       // start of the month (with an expected salary the plan stands from day one instead).
       const incomeSteps = {};
@@ -278,12 +296,11 @@
       if (!incomeExpected) {
         for (const it of incomesB) {
           if (it.bdate < p.start || it.bdate > p.end || it.bdate <= p.start || it.bdate > today) continue;
-          if (incomeKind(it) === 'salary' && it.bdate <= payWait) continue; // (late pay: counted from day one)
           incomeSteps[it.bdate] = r2((incomeSteps[it.bdate] || 0) + num(it.amount));
           incomeLater += num(it.amount);
         }
       }
-      const base = r2(income - S);
+      const base = r2(income - Sp);
       const rolloverIn = Math.max(0, carry);
       const effectiveBase = r2(base + carry);
       // Rebalance = "on that day I had X left to spend". It is replayed against what was known at that moment,
@@ -303,8 +320,9 @@
             const rel = releaseDateOf(r);
             if (rel && rel >= p.start && rel <= p.end && (+r.releasedAt || 0) <= t) resThen += num(r.amount);
           }
-          const savThen = savAt(todayStr(new Date(t))); // the monthly saving as it was when you rebalanced
-          delta = r2(num(x.target) - (incomeOf(t).income - savThen + carry + adjust + resThen - spentThen));
+          const it0 = incomeOf(t);
+          const savThen = Sp && (it0.hasSalary || it0.incomeExpected || !(p.pay && p.start < p.pay)) ? savAt(todayStr(new Date(t))) : 0; // the monthly saving as it was when you rebalanced
+          delta = r2(num(x.target) - (it0.income - savThen + carry + adjust + resThen - spentThen));
         }
         adjust = r2(adjust + delta);
         adjByDay[x.date] = r2((adjByDay[x.date] || 0) + delta);
@@ -315,6 +333,11 @@
         const d0 = r2(S - savAt(p.start));
         if (d0) savByDay[p.start] = d0;
         for (const x of savLog) if (x.date > p.start && x.date <= p.end) savByDay[x.date] = r2((savByDay[x.date] || 0) - (num(x.to) - num(x.from)));
+      }
+      if (Sp && salDay && salDay > p.start && p.pay && p.start < p.pay && !incomeExpected) {
+        // (advance month: the saving is there from the salary's day, not before)
+        savByDay[p.start] = r2((savByDay[p.start] || 0) + Sp);
+        savByDay[salDay] = r2((savByDay[salDay] || 0) - Sp);
       }
       // Only what happened up to today: an entry dated later in this month counts on its own day, so "left" and
       // the daily budget always agree.
@@ -336,7 +359,7 @@
       const spent = r2(daily + fixed + paidRes); // all money that went out this period
       const leftover = r2(effective - spent);
       const inv = investIn(invest, p.start, p.end);
-      const per = Object.assign({}, p, { bufStart, bufIn, bufDraw, bufLeftEnd: r2(bufLeftEnd), savByDay, invest: inv, incomeSteps, incomeLater: r2(incomeLater), income, incomeExpected, salaryToCome, advance: r2(advance), saving: S, base, carryIn: r2(carry), rolloverIn: r2(rolloverIn), adjust, effectiveBase, effective, reserve: r2(reserve), spent, daily: r2(daily), fixed: r2(fixed), paidRes: r2(paidRes), leftover, isCurrent });
+      const per = Object.assign({}, p, { bufStart, bufIn, bufDraw, bufLeftEnd: r2(bufLeftEnd), savByDay, invest: inv, incomeSteps, incomeLater: r2(incomeLater), income, incomeExpected, salaryToCome, advance: r2(advance), saving: Sp, base, carryIn: r2(carry), rolloverIn: r2(rolloverIn), adjust, effectiveBase, effective, reserve: r2(reserve), spent, daily: r2(daily), fixed: r2(fixed), paidRes: r2(paidRes), leftover, isCurrent });
       if (!isCurrent) {
         // Closed month: an overspend carries into the next month; anything left over goes to savings.
         let toSavings = 0, carryOut = 0;

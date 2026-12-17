@@ -345,11 +345,14 @@
   const autoDebt = () => Math.max(0, L.r2(autoGap() - waived()));
   // The Catch-up switch (on by default): on = it starts by itself whenever you're over budget; off = never.
   const autoOn = () => state.settings.autoCatchup !== false;
+  // Spent from savings while waiting for a late pay (the month before ran on, then the buffer, then savings):
+  // it is paid back to savings with catch-up once the pay is in, even with the switch off.
+  const borrowedWait = () => { const c = ledger && ledger.current; return !!(c && L.num(c.carryIn) < 0 && c.pay && c.start > c.pay); };
   function autoPlan() {
     // a buffer put aside pays for days over: catch-up waits until it's used up, then starts as usual
     if (L.num(ledger.bufferMorning) > 0.004) return null;
-    if (!autoOn()) return null;
-    const D = autoDebt();
+    if (!autoOn() && !borrowedWait()) return null;
+    const D = autoOn() ? autoDebt() : Math.min(autoDebt(), L.carryLeft(ledger, L.addDays(today, -1)));
     if (!(D > 0.004)) return null;
     const M = minDaily();
     // the even pace per day: this month's money for daily spending (after rent, utilities, savings, reserves and
@@ -386,9 +389,11 @@
   // Once full it stays on: the money is put aside and the budget is normal. When days over take from it, it's
   // missing that much again and goes back to building (refilling) the same way, until it's switched off.
   const refillDays = (bf, need, total) => Math.max(1, Math.ceil((Math.max(1, L.num(bf.days) || 14) * need) / Math.max(need, total) - 1e-9));
+  // pay day came and the pay hasn't landed: the month before runs on (see advanceShifts)
+  const waitingPay = () => { const c = ledger && ledger.current; return !!(c && c.pay && today >= L.periodFor(c.pay, state.settings.payDay || 1).next); };
   function bufferPlan(sideEffects) {
     let bf = bufCfg();
-    if (!bf.on || bf.waiting) return null;
+    if (!bf.on || bf.waiting || waitingPay()) return null; // nothing to fill it from while waiting for the pay
     const total = L.num(bf.total || bf.debt), need = L.r2(total - bufHave());
     if (need <= (bf.full ? 0.05 : 0.004)) { // (full: a few cents of rounding don't start a refill)
       // full: put aside (out of the daily budget) what's missing, after today so today keeps its budget;
@@ -970,6 +975,7 @@
 
     v.innerHTML = `
       ${per.incomeExpected ? `<div class="banner">${per.advance > 0 ? `Advance ${money(per.advance)} received. Still expecting ${money(per.salaryToCome)} of salary.` : `Using expected salary ${money(per.salaryToCome)} until you log this month's salary.`}</div>` : ''}
+      ${waitingPay() ? `<div class="banner">Pay due ${dShort(L.periodFor(per.pay, state.settings.payDay || 1).next)}, not in yet. Using what's left, then the buffer, then savings (paid back after pay).</div>` : ''}
       ${per.income === 0 ? `<div class="banner bad">No income logged for this period yet. Add it in Income.</div>` : ''}
       ${incomeSortBanner()}
       ${isIOS && !isStandalone() && !localStorage.getItem('budget.hideInstall') ? `<div class="banner" id="installTip"><b>Install on iPhone:</b> tap the Share button in Safari, then <b>Add to Home Screen</b>, and open CBudget from your home screen. Enter your data only there: the Safari tab and the home screen app keep separate data. <a href="#" id="hideTip">Hide</a></div>` : ''}
@@ -1001,7 +1007,7 @@
         ${per.invest && per.invest.profit ? `<div class="row"><span class="label small">of which investment profit</span><span class="num small good">+${money(per.invest.profit)}</span></div>` : ''}
         ${per.advance > 0 ? `<div class="row"><span class="label small">of which advance received${per.incomeExpected ? ', ' + money(per.salaryToCome) + ' still to come' : ''}</span><span class="num small muted">${money(per.advance)}</span></div>` : ''}
         <div class="row"><span class="label">Savings</span><span class="num">-${money(per.saving)}</span></div>
-        ${per.carryIn ? `<div class="row"><span class="label">${per.carryIn < 0 ? 'Overspend from last month' : 'Rollover from last month'}</span><span class="num ${per.carryIn < 0 ? 'bad' : 'good'}">${signed(per.carryIn)}</span></div>` : ''}
+        ${per.carryIn ? `<div class="row"><span class="label">${per.carryIn < 0 ? (per.pay && per.start > per.pay ? 'Paying back savings' : 'Overspend from last month') : 'Rollover from last month'}</span><span class="num ${per.carryIn < 0 ? 'bad' : 'good'}">${signed(per.carryIn)}</span></div>` : ''}
         ${per.adjust ? `<div class="row"><span class="label">Rebalance</span><span class="num">${signed(per.adjust)}</span></div>` : ''}
         ${per.reserve ? `<div class="row"><span class="label">Reserved</span><span class="num">${signed(per.reserve)}</span></div>` : ''}
         <div class="row total"><span>Allowance</span><span class="num">${money(per.effective)}</span></div>

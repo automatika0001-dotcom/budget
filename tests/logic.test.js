@@ -588,11 +588,27 @@ t('the month before an advance ends when it arrives: its leftover goes to saving
   assert.strictEqual(lg.periods[0].end, '2026-10-04');
   near(lg.periods[0].toSavings, 900, 'left when the advance came is saved');
   assert.strictEqual(lg.current.start, '2026-10-05');
-  near(lg.current.leftover, 1230, 'advance plus the salary still to come (as much as the last) minus what was spent');
-  assert.strictEqual(lg.current.incomeExpected, true); near(lg.current.salaryToCome, 1000, 'salary to come');
+  near(lg.current.leftover, 230, 'only the money that is there: the advance minus what was spent');
+  assert.strictEqual(lg.current.incomeExpected, false);
   const st4 = JSON.parse(JSON.stringify(st3)); st4.incomes.push({ id: 's2', date: '2026-10-16', amount: 900, source: 'SIMPLEX', note: 'Darba alga' });
   near(L.buildLedger(st4, '2026-10-20').current.leftover, 1130, 'once the salary is in, it counts as it came');
   assert.strictEqual(L.buildLedger(st3, '2026-10-10').current.end, '2026-11-04', 'planned to end the day before the next advance is due');
+});
+t('pay day without the pay: the month before runs on until it lands, then the new month starts that day', () => {
+  const base = { settings: { payDay: 17, monthlySaving: 300, startDate: '2026-08-17', statsFrom: '2026-08-17', useExpected: false }, adjustments: [], reserves: [],
+    incomes: [{ id: 's0', date: '2026-08-17', amount: 1000, source: 'SIMPLEX', note: 'Darba alga' }, { id: 's1', date: '2026-09-17', amount: 1000, source: 'SIMPLEX', note: 'Darba alga' }],
+    expenses: [{ id: 'e', date: '2026-10-10', amount: 650, place: 'Shop' }] };
+  const a = L.buildLedger(base, '2026-10-17');
+  assert.strictEqual(a.current.start, '2026-09-17'); assert.strictEqual(a.current.end, '2026-10-17', 'still last month today');
+  near(a.current.leftover, 50, 'what is left of it'); near(a.current.saving, 300);
+  const b = JSON.parse(JSON.stringify(base)); b.incomes.push({ id: 's2', date: '2026-10-19', amount: 1000, source: 'SIMPLEX', note: 'Darba alga' });
+  b.expenses.push({ id: 'f', date: '2026-10-18', amount: 80, place: 'Shop' });
+  const c = L.buildLedger(b, '2026-10-19');
+  assert.strictEqual(c.current.start, '2026-10-19');
+  const prev = c.periods[c.periods.length - 2];
+  assert.strictEqual(prev.end, '2026-10-18'); near(prev.leftover, -30, 'overspent while waiting: carried over to be paid back');
+  near(c.current.carryIn, -30); near(c.current.leftover, 670, '1000 - 300 saving - 30 paid back');
+  near(L.buildLedger(b, '2026-10-30').current.leftover, 670, 'never assumes a salary that is not there');
 });
 console.log('pay range tests passed');
 
