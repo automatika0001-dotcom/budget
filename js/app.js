@@ -459,7 +459,16 @@
     if (bf.waiting) { bf.waiting = false; bf.start = today; bf.began = today; bf.target = L.addDays(today, Math.max(1, L.num(bf.days) || 14) - 1); save(); } // catch-up is over: the buffer starts now
     return bufferPlan(true);
   };
+  // Waiting for a late pay: today's budget is what's left plus the buffer (both spendable); it's 0 only once
+  // nothing but savings is left. Spending past it comes from savings.
+  function waitAdj(ts) {
+    if (!ts || ts.holiday || !waitingPay()) return ts;
+    const b = L.num(ledger.bufferMorning);
+    if (!(b > 0.004)) return ts;
+    return Object.assign({}, ts, { dailyAllowance: L.r2(ts.dailyAllowance + b), leftToday: L.r2(ts.leftToday + b), bufToday: 0 });
+  }
   function withCatchup(ts) {
+    ts = waitAdj(ts);
     const cp = catchPlan();
     if (!ts || !cp || !cp.today || ts.holiday) return ts;
     const t = cp.today;
@@ -907,7 +916,7 @@
     // Over today with a buffer: it pays the difference (orange); only what it can't cover is really over (red).
     const bufT = ts.bufToday || 0, stillOver = over ? L.r2(-ts.leftToday - bufT) : 0, covered = over && bufT > 0 && stillOver <= 0.005;
     return `<div class="card hero ${over && !covered ? 'over' : ''} ${covered ? 'buffered' : ''}">
-        <div class="caption">${over ? 'Over today\'s budget by' : 'You can spend today'}</div>
+        <div class="caption">${over ? (waitingPay() ? 'From savings today' : 'Over today\'s budget by') : 'You can spend today'}</div>
         <div class="big num ${covered ? 'buf' : over ? 'bad' : ''}">${euroBig(ts.leftToday)}</div>
         ${bufT > 0 ? `<div class="chips"><span class="chip buf">From buffer <b class="num">${money(bufT)}</b></span>${stillOver > 0.005 ? `<span class="chip bad">Still over <b class="num">${money(stillOver)}</b></span>` : ''}<span class="chip">Buffer left <b class="num">${money(ts.bufferLeft)}</b></span></div>` : ''}
         <div class="chips">
