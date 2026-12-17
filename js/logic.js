@@ -194,7 +194,15 @@
     // Changing the monthly saving mid-month takes the difference out of (or gives it back to) the month's money
     // from the day it was changed, not from the month's first day, so past days keep the budget they had.
     // savingLog: [{ date, from, to }], oldest first.
+    // Each month saves what was set while it ran (the value on its last day, or today for this month): a new
+    // saving never changes a month that is already over.
     const savLog = (Array.isArray(s.savingLog) ? s.savingLog : []).filter((x) => x && x.date).slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0));
+    // (a change that wasn't logged: from the start of the month running today; the app logs every change)
+    const lastTo = savLog.length ? num(savLog[savLog.length - 1].to) : S;
+    if (savLog.length && Math.abs(lastTo - S) > 0.004) {
+      const at = periodForS(today, payDay, advanceShifts(state, today)).start;
+      savLog.push({ date: at > savLog[savLog.length - 1].date ? at : today, from: lastTo, to: S });
+    }
     const savAt = (d) => { let v = savLog.length ? num(savLog[0].from) : S; for (const x of savLog) if (x.date <= d) v = num(x.to); return v; };
     const isFixed = (opts && opts.isFixed) || (() => false);
     const closed = (opts && opts.closed) || {}; // locked results of finished months, by period start
@@ -293,7 +301,12 @@
       // The monthly saving comes off the salary: a month opened by its advance takes it the day the salary lands
       // (none while it hasn't), so the days before only have the money that is really there.
       const salDay = hasSalary ? incomesB.filter((it) => incomeKind(it) === 'salary' && it.bdate >= p.start && it.bdate <= p.end && it.bdate <= today).map((it) => it.bdate).sort()[0] : null;
-      const Sp = hasSalary || incomeExpected || !(p.pay && p.start < p.pay) ? S : 0;
+      // this month's saving: as set on its last day (today while it runs). A month running on while a late pay
+      // is awaited stops at the day before pay day: a change made after that is the new month's.
+      const payEnd = addDays(periodFor(p.pay || p.start, payDay).next, -1);
+      const savEnd = [p.end, today, payEnd > p.start ? payEnd : p.end].sort()[0];
+      const Sm = savAt(savEnd);
+      const Sp = hasSalary || incomeExpected || !(p.pay && p.start < p.pay) ? Sm : 0;
       // The month's money grows as income arrives: each payment counts from its own day, not from the
       // start of the month (with an expected salary the plan stands from day one instead).
       const incomeSteps = {};
@@ -327,7 +340,8 @@
           }
           const it0 = incomeOf(t);
           const savThen = Sp && (it0.hasSalary || it0.incomeExpected || !(p.pay && p.start < p.pay)) ? savAt(todayStr(new Date(t))) : 0; // the monthly saving as it was when you rebalanced
-          delta = r2(num(x.target) - (it0.income - savThen + carry + adjust + resThen - spentThen));
+          // (bufNet: what the buffer had taken out of the month, net, when you rebalanced; older ones didn't keep it)
+          delta = r2(num(x.target) - (it0.income - savThen + carry + adjust + resThen - num(x.bufNet) - spentThen));
         }
         adjust = r2(adjust + delta);
         adjByDay[x.date] = r2((adjByDay[x.date] || 0) + delta);
@@ -335,9 +349,9 @@
       // saving changed during this month: the days before the change had the old saving
       const savByDay = {};
       if (savLog.length) {
-        const d0 = r2(S - savAt(p.start));
+        const d0 = r2(Sm - savAt(p.start));
         if (d0) savByDay[p.start] = d0;
-        for (const x of savLog) if (x.date > p.start && x.date <= p.end) savByDay[x.date] = r2((savByDay[x.date] || 0) - (num(x.to) - num(x.from)));
+        for (const x of savLog) if (x.date > p.start && x.date <= savEnd) savByDay[x.date] = r2((savByDay[x.date] || 0) - (num(x.to) - num(x.from)));
       }
       if (Sp && salDay && salDay > p.start && p.pay && p.start < p.pay && !incomeExpected) {
         // (advance month: the saving is there from the salary's day, not before)
@@ -370,11 +384,11 @@
         let toSavings = 0, carryOut = 0;
         if (leftover < 0) carryOut = leftover;
         else toSavings = leftover;
-        per.toSavings = r2(toSavings); per.carryOut = r2(carryOut); per.saved = r2(S + toSavings);
+        per.toSavings = r2(toSavings); per.carryOut = r2(carryOut); per.saved = r2(Sp + toSavings);
         carry = carryOut;
       } else {
         const over = Math.max(0, spent - effective);
-        per.overspend = r2(over); per.saved = r2(S - over);
+        per.overspend = r2(over); per.saved = r2(Sp - over);
       }
       if (!isCurrent) fixSaved(per);
       savedTotal += per.saved;
@@ -578,7 +592,7 @@
     const usedToday = Math.max(t.spent - (t.buf || 0), t.allow); // the buffer pays what's over
     const nextAllowance = next ? r2(Math.max(0, t.pool - t.before - usedToday) / budgetDaysBetween(next, per.end, isHoliday)) : null;
     return {
-      period: per, holiday: t.holiday, dailyAllowance: t.allow, spentToday: t.spent, leftToday: r2(t.allow - t.spent), bufToday: t.buf || 0, bufferLeft: t.bufLeft || 0,
+      period: per, holiday: t.holiday, dailyAllowance: t.allow, spentToday: t.spent, leftMorning: r2(Math.max(0, t.pool - t.before)), leftToday: r2(t.allow - t.spent), bufToday: t.buf || 0, bufferLeft: t.bufLeft || 0,
       daysLeft: t.daysLeft, budgetDaysLeft: t.budgetDaysLeft, remainingMonth,
       nextDate: next, nextAllowance, nextIsTomorrow: next === addDays(today, 1),
       tomorrow: next === addDays(today, 1) ? nextAllowance : null // kept for older screens
@@ -645,20 +659,6 @@
     const K = Math.max(1, budgetDaysBetween(p0, per.end, isHol));
     const k = upTo < p0 ? 0 : Math.min(K, budgetDaysBetween(p0, upTo, isHol));
     return r2(-num(per.carryIn) * (1 - k / K));
-  }
-  /** Budget days needed to pay back `debt` within `days`, when a day may give at most `cap` (budget minus minimum). */
-  function catchupDays(debt, days, cap) {
-    debt = num(debt); days = Math.max(1, parseInt(days, 10) || 1);
-    if (debt <= 0) return 0;
-    if (!(cap > 0.004)) return Infinity;
-    return debt / days <= cap + 1e-9 ? days : Math.ceil(debt / cap - 1e-9);
-  }
-  /** The date after stepping n budget days (holidays skipped), counting `from` as the first. */
-  function addBudgetDays(from, n, isHoliday) {
-    isHoliday = isHoliday || (() => false);
-    let d = from, left = n;
-    for (let g = 0; g < 4000; g++) { if (!isHoliday(d)) { left--; if (left <= 0) return d; } d = addDays(d, 1); }
-    return d;
   }
   /** A usual day's budget: this pay month's money without rent/utilities and reserve payments, per budget day. */
   function typicalDaily(ledger) {
@@ -1100,7 +1100,7 @@
   const api = {
     TAX2026, salaryNet, r2, num,
     pad, ymd, parse, addDays, diffDays, daysInMonth, todayStr, periodFor, periodForS, advanceShifts,
-    incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupDays, addBudgetDays, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, todayStatus, daysInRange, overUnderStats, rebalanceDelta, projectGoal,
+    incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, todayStatus, daysInRange, overUnderStats, rebalanceDelta, projectGoal,
     cleanPlace, topPlaces, txId, mapTransaction, mergeStaleLinks, matchesIgnore, parseAmount, parsePaymentNotification, findDuplicateForBank, findDuplicateForLive, applyBankTransactions
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

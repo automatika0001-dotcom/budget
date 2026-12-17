@@ -614,6 +614,33 @@ t('pay day without the pay: the month before runs on until it lands, then the ne
   assert.strictEqual(e.current.start, '2026-10-17', 'pay landing on pay day itself opens the new month');
   near(e.current.leftover, 700);
 });
+t('a saving changed on a month\'s first day leaves the month before as it was (even before it is locked)', () => {
+  const st = { settings: { payDay: 17, monthlySaving: 722, startDate: '2026-10-17', statsFrom: '2026-10-17', useExpected: false,
+    savingLog: [{ date: '2026-10-20', from: 200, to: 300 }, { date: '2026-11-17', from: 300, to: 722 }] }, adjustments: [], reserves: [],
+    incomes: [{ id: 's1', date: '2026-10-17', amount: 1000, source: 'X', note: 'Darba alga' }, { id: 's2', date: '2026-11-17', amount: 1700, source: 'X', note: 'Darba alga' }],
+    expenses: [{ id: 'e', date: '2026-11-01', amount: 600, place: 'Shop' }] };
+  const lg = L.buildLedger(st, '2026-11-17');
+  const prev = lg.periods[0];
+  near(prev.saving, 300, 'last month saved what was set then'); near(prev.leftover, 100); near(prev.carryOut, 0);
+  near(lg.current.saving, 722); near(lg.current.carryIn, 0); near(lg.current.leftover, 978);
+  const t0 = L.todayStatus(lg, '2026-11-17');
+  near(t0.remainingMonth, 978); near(t0.dailyAllowance, L.r2(978 / 30), 'daily budget from the same money as left');
+  // an unlogged change (older app): counted from the month running today, never the month before
+  const st2 = JSON.parse(JSON.stringify(st)); st2.settings.savingLog = st2.settings.savingLog.slice(0, 1);
+  const lg2 = L.buildLedger(st2, '2026-11-17');
+  near(lg2.periods[0].saving, 300); near(lg2.current.saving, 722); near(L.todayStatus(lg2, '2026-11-17').dailyAllowance, L.r2(978 / 30));
+});
+t('a rebalance in a month where the buffer took money keeps exactly the amount you typed', () => {
+  const st = { settings: { payDay: 17, monthlySaving: 0, startDate: '2026-10-17', statsFrom: '2026-10-17', buffer: { holds: [{ date: '2026-10-20', amount: 50, end: true }] } },
+    adjustments: [], reserves: [], incomes: [{ id: 's1', date: '2026-10-17', amount: 900, source: 'X', note: 'Darba alga' }],
+    expenses: [{ id: 'e', date: '2026-10-22', amount: 20, place: 'Shop' }] };
+  const lg = L.buildLedger(st, '2026-10-25');
+  near(lg.current.leftover, 830, '900 - 50 buffer - 20');
+  const t = Date.UTC(2026, 9, 25, 12);
+  st.adjustments.push({ id: t.toString(36) + 'aa', created: t, date: '2026-10-25', amount: L.rebalanceDelta(lg, 600), target: 600, bufNet: L.r2(lg.current.bufIn - lg.current.bufDraw) });
+  near(L.buildLedger(st, '2026-10-25').current.leftover, 600, 'left is what you typed');
+  near(L.buildLedger(st, '2026-10-28').current.leftover, 600, 'and stays so on later days');
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----
@@ -637,7 +664,6 @@ console.log('pay range tests passed');
     const cfg = { on: true, start: '2026-11-01', days: 10, min: 95, debt: 100 };
     const cp = L.catchupPlan(L.buildLedger(mk(), '2026-11-01'), cfg, '2026-11-01');
     near(cp.today.limit, 95, 'never under the minimum'); assert.ok(cp.etaDays > 10 && cp.etaDays <= 20, 'takes longer than 10 days: ' + cp.etaDays);
-    assert.strictEqual(L.catchupDays(100, 10, 5), 20); assert.strictEqual(L.catchupDays(100, 10, 50), 10); assert.strictEqual(L.catchupDays(100, 10, 0), Infinity);
   });
   t('once paid back the limit is normal again', () => {
     const cfg = { on: true, start: '2026-11-01', days: 2, min: 0, debt: 20 };

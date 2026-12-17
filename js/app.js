@@ -56,6 +56,17 @@
     }
     // v1.46: budget months start when the advance arrives, for advances from now on (see advanceShifts)
     if (out.settings.startDate && !out.settings.advanceFrom) out.settings.advanceFrom = L.todayStr();
+    // v1.49: a monthly saving changed on a month's first day wasn't logged, so it reached back into the month
+    // before. Log it from the month running now.
+    { const sl = out.settings.savingLog, S0 = L.num(out.settings.monthlySaving);
+      if (Array.isArray(sl) && sl.length && !out.settings.savLogFix1) {
+        const last = sl.slice().sort((a, b) => (a.date < b.date ? -1 : 1)).pop();
+        if (Math.abs(L.num(last.to) - S0) > 0.004 && out.settings.startDate) {
+          const t = L.todayStr(), at = L.payRange(out, t, t).start;
+          sl.push({ date: at > last.date ? at : t, from: L.num(last.to), to: S0 });
+        }
+      }
+      out.settings.savLogFix1 = true; }
     // v1.43: a full buffer stays on (kept full, refilled when used). Built ones from before were switched off.
     { const b = out.settings.buffer;
       if (b && b.keep && !b.on && L.num(b.total) > 0 && !b.bufV4) { b.on = true; b.waiting = false; b.full = true; b.start = b.refilledTo ? L.addDays(b.refilledTo, 1) : L.todayStr(); }
@@ -368,7 +379,6 @@
   // By this morning (the plan for today is worked out from this, so it doesn't move while you spend).
   // paceAhead: how far under the even pace (negative = behind). A buffer is built on top of being back on pace.
   const paceAhead = () => (ledger && ledger.current ? -L.r2(L.paceGap(ledger, today, L.addDays(today, -1)).gap) : 0);
-  const underPace = () => Math.max(0, paceAhead());
   // What it has: the money put aside this morning (it may have paid for days over) plus what's under the even pace.
   const bufHave = () => L.r2(L.num(ledger.bufferMorning) + paceAhead()); // can be negative: behind first
   // Live, for showing: spending over today's budget eats into it straight away (what a buffer put aside paid
@@ -383,7 +393,6 @@
   }
   // (a buffer finished today is put aside after today: it's counted there, not here too)
   const heldTonight = () => (bufCfg().holds || []).reduce((a, h) => (h && h.end && h.date === today ? a + L.num(h.amount) : a), 0);
-  const underPaceLive = () => Math.max(0, L.r2(paceAhead() - todayOverNotCovered() - heldTonight()));
   const bufHaveLive = () => Math.max(0, L.r2(L.num(ledger.bufferLeft) + paceAhead() - todayOverNotCovered() - heldTonight()));
   // The plan for today: what's still missing to the goal is set aside from today on (limits lowered).
   // Once full it stays on: the money is put aside and the budget is normal. When days over take from it, it's
@@ -467,14 +476,14 @@
     if (!ts || ts.holiday || !waitingPay()) return ts;
     const b = L.num(ledger.bufferMorning);
     if (!(b > 0.004)) return ts;
-    return Object.assign({}, ts, { dailyAllowance: L.r2(ts.dailyAllowance + b), leftToday: L.r2(ts.leftToday + b), bufToday: 0 });
+    return Object.assign({}, ts, { waitBuf: b, rawAllowance: ts.dailyAllowance, dailyAllowance: L.r2(ts.dailyAllowance + b), leftToday: L.r2(ts.leftToday + b), bufToday: 0 });
   }
   function withCatchup(ts) {
     ts = waitAdj(ts);
     const cp = catchPlan();
     if (!ts || !cp || !cp.today || ts.holiday) return ts;
     const t = cp.today;
-    const out = Object.assign({}, ts, { catchTake: t.take, catchAuto: !!cp.auto, rawAllowance: ts.dailyAllowance, dailyAllowance: t.limit, leftToday: L.r2(t.limit - ts.spentToday) });
+    const out = Object.assign({}, ts, { catchTake: t.take, catchAuto: !!cp.auto, rawAllowance: ts.rawAllowance !== undefined ? ts.rawAllowance : ts.dailyAllowance, dailyAllowance: t.limit, leftToday: L.r2(t.limit - ts.spentToday) });
     if (ts.nextDate && ts.nextAllowance !== null) {
       // tomorrow's normal budget if today's lowered limit gets spent (not the normal one)
       const left = L.r2(ts.remainingMonth + ts.spentToday - Math.max(ts.spentToday, t.limit));
@@ -675,6 +684,13 @@
   const openFrom = () => { const p = ledger && ledger.periods.find((x) => !x.locked); return p ? p.start : today; };
   const clampOpen = (d) => { const o = openFrom(); return d < o ? o : d; };
   const resPaidWith = (r) => state.expenses.filter((e) => e.reserveId === r.id && !e.ignored);
+  // An entry a locked month already counted: its amount and date are part of that month's final numbers.
+  function inLockedMonth(x, kind) {
+    if (!x || !x.id || !ledger) return false;
+    const c = ledger.periods.find((p) => p.locked && x.date >= p.start && x.date <= p.end);
+    const lock = c && state.closed && state.closed[c.start];
+    return !!(lock && (!lock.ids || !lock.ids[kind] || lock.ids[kind].indexOf(x.id) >= 0));
+  }
   function reservesHtml() {
     const act = activeReserves();
     const hist = (state.reserves || []).filter((r) => resStatus(r) !== 'active').sort((a, b) => (L.releaseDateOf(b) || '').localeCompare(L.releaseDateOf(a) || '') || (+b.releasedAt || 0) - (+a.releasedAt || 0));
@@ -939,7 +955,7 @@
     }
     const n = ts.budgetDaysLeft;
     const raw = ts.rawAllowance !== undefined ? ts.rawAllowance : ts.dailyAllowance;
-    return `<div class="formula num">${money(ts.remainingMonth + ts.spentToday)} left this morning ÷ ${n} ${hol ? 'budget ' : ''}day${n === 1 ? '' : 's'} = <b>${money(raw)}</b> a day${hol && n !== ts.daysLeft ? ' (holidays skipped)' : ''}${ts.catchTake ? ` ${ts.catchTake < 0 ? '+' : '-'} ${money(Math.abs(ts.catchTake))} ${ts.catchAuto ? (ts.catchTake < 0 ? 'minimum' : 'catch-up') : modeOn() === 'buffer' ? 'buffer' : 'catch-up'} = <b>${money(ts.dailyAllowance)}</b>` : ''}</div>`;
+    return `<div class="formula num">${money(ts.leftMorning)} left this morning ÷ ${n} ${hol ? 'budget ' : ''}day${n === 1 ? '' : 's'} = <b>${money(raw)}</b> a day${hol && n !== ts.daysLeft ? ' (holidays skipped)' : ''}${ts.waitBuf && !ts.catchTake ? ` + ${money(ts.waitBuf)} buffer = <b>${money(ts.dailyAllowance)}</b>` : ''}${ts.catchTake ? ` ${ts.catchTake < 0 ? '+' : '-'} ${money(Math.abs(ts.catchTake))} ${ts.catchAuto ? (ts.catchTake < 0 ? 'minimum' : 'catch-up') : modeOn() === 'buffer' ? 'buffer' : 'catch-up'} = <b>${money(ts.dailyAllowance)}</b>` : ''}</div>`;
   }
 
   function weekendCount(x) {
@@ -1021,6 +1037,7 @@
         ${per.carryIn ? `<div class="row"><span class="label">${per.carryIn < 0 ? (per.pay && per.start > per.pay ? 'Paying back savings' : 'Overspend from last month') : 'Rollover from last month'}</span><span class="num ${per.carryIn < 0 ? 'bad' : 'good'}">${signed(per.carryIn)}</span></div>` : ''}
         ${per.adjust ? `<div class="row"><span class="label">Rebalance</span><span class="num">${signed(per.adjust)}</span></div>` : ''}
         ${per.reserve ? `<div class="row"><span class="label">Reserved</span><span class="num">${signed(per.reserve)}</span></div>` : ''}
+        ${Math.abs(L.num(per.bufIn) - L.num(per.bufDraw)) > 0.004 ? `<div class="row"><span class="label">Buffer</span><span class="num">${signed(L.r2(L.num(per.bufDraw) - L.num(per.bufIn)))}</span></div>` : ''}
         <div class="row total"><span>Allowance</span><span class="num">${money(per.effective)}</span></div>
       </div>
 
@@ -1067,7 +1084,8 @@
       const target = L.num(raw);
       const delta = L.rebalanceDelta(ledger, target);
       if (Math.abs(delta) < 0.005) return toast('Already matches');
-      state.adjustments.push({ id: uid(), date: today, amount: delta, target: L.r2(target) });
+      const pc = ledger.current;
+      state.adjustments.push({ id: uid(), date: today, amount: delta, target: L.r2(target), bufNet: L.r2(L.num(pc.bufIn) - L.num(pc.bufDraw)) });
       save(); render(); toast('Balance set to ' + money(target));
     };
     $$('.rb-undo', v).forEach((b) => (b.onclick = () => {
@@ -1198,77 +1216,40 @@
     });
   }
 
-  // ---- pay windows: from the advance (when there is one) to the day before the next one ----
-  // A pay month starts with its first money: an advance paid before pay day (up to 15 days early) opens it,
-  // else pay day itself. It runs to the day before the next one starts. Income, spending and PRSI in the
-  // Calendar and in Payday to payday use these windows.
+  // ---- pay windows: the budget months themselves (from the advance, or pay day, to the day before the next) ----
   function payWindows() {
-    const starts = ledger.periods.map((p) => p.start);
-    const cur = ledger.current;
-    if (cur) { const nx = L.addDays(cur.end, 1); if (L.payRange(state, nx, today).from <= today) starts.push(nx); } // next month already opened by its advance
-    const w = starts.map((st) => { const r = L.payRange(state, st, today); return { start: st, from: r.from, end: r.end }; });
-    for (let k = 0; k < w.length; k++) w[k].to = k + 1 < w.length ? L.addDays(w[k + 1].from, -1) : w[k].end;
-    // only whole windows: one that began before the app's first day would miss its start money
+    // only whole months: one that began before the app's first day would miss its start money
     const first = ledger.statsFrom || state.settings.startDate;
-    return w.filter((x) => x.from >= first && x.from <= today).map((x) => Object.assign(x, { isCurrent: x.from <= today && today <= x.to }));
+    return ledger.periods.filter((p) => p.start >= first && p.start <= today)
+      .map((p) => ({ start: p.start, from: p.start, to: p.end, end: p.end, isCurrent: !!p.isCurrent }));
   }
-  // Figures of a window. Rent & utilities on: Income (see countsAsIncome; investments by their P&L), Spent
-  // (everything out), Left. Off: PRSI (that income after the monthly saving, rent, utilities, excluded costs,
-  // payments from reserves and money still reserved), Spent (daily spending), Left. PRSI minus Spent is Left.
+  // Figures of a budget month, from the budget itself (so they always match Today):
+  //  - Left: what the month still has (or had left when it ended), buffer included.
+  //  - Spent: everything that went out (rent & utilities on) or daily spending only (off). Money still out in a
+  //    short-term investment isn't spending here.
+  //  - PRSI (off): the month's money for daily spending = Left + daily spending. "Income after rent & reserves"
+  //    is that minus what came from last month (buffer or an overspend), plus the month's saving.
+  //  - Income (on): money in that counts as income (see countsAsIncome; investments by their profit). What else
+  //    happened to the money (saving, reserves, rebalances, other money in) is the line between it and Left.
   function windowFigures(win) {
-    const to = win.to < today ? win.to : today;
-    const inR = (x) => !x.ignored && x.date >= win.from && x.date <= to;
-    const exps = state.expenses.filter(inR), incs = state.incomes.filter(inR);
-    const pl = invPL(exps, incs);
-    const paidRes = new Set((state.reserves || []).filter((r) => resStatus(r) === 'paid').map((r) => r.id));
-    const planned = (e) => (isFixedE(e) && !isInvestExp(e)) || !!(e.reserveId && paidRes.has(e.reserveId));
-    const sum = (a, f) => L.r2(a.reduce((t, x) => (f(x) ? t + L.num(x.amount) : t), 0));
-    // income here is pay only: salary and advance. Stripe payouts, transfers from people, cash put in at an
-    // ATM and the like don't count as the month's income.
-    const income = L.r2(sum(incs, countsAsIncome) + Math.max(0, pl));
-    // the month's saving comes off once its salary is in (that month's saving, as the budget had it)
     const per = ledger.periods.find((p) => p.start === win.start);
-    const hasSalary = incs.some((i) => L.incomeKind(i) === 'salary');
-    // (a window that is a budget month: the saving the budget took off, from its first day)
-    const saving = per ? L.num(per.saving) : hasSalary ? L.num(state.settings.monthlySaving) : 0;
-    const held = L.r2((state.reserves || []).reduce((a, r) => {
-      if (!r || !r.date || r.date < win.from || r.date > to) return a;
-      const rel = L.releaseDateOf(r); return rel && rel <= to ? a : a + L.num(r.amount);
-    }, 0));
-    const loss = Math.max(0, -pl);
-    const spentAll = L.r2(sum(exps, (e) => !isInvestExp(e)) + loss);
-    const plannedPaid = sum(exps, (e) => !isInvestExp(e) && planned(e));
-    const spentDaily = L.r2(spentAll - plannedPaid);
-    // Left comes from the budget itself, so it is what you really have: the money still free to spend after
-    // that day (savings, reserves, rent & utilities already off), plus any buffer put aside. "From before" is
-    // what was free the evening before the window began (an advance comes while last month's money is still
-    // running). Spending money of the window = Left + Spent, so Left is always that minus Spent.
-    const end = win.to < today ? win.to : today;
-    // what was left when an earlier budget month ended inside the window went to that month's savings: it's not
-    // part of this window's money, so it comes off what was left from before (not off this window's income)
-    const monthEnd = L.r2(ledger.periods.reduce((a, p) => (p.end >= win.from && p.end < end ? a + L.num(p.toSavings) : a), 0));
-    // a window that is a budget month (the usual case: both start at the advance) only brings in what the month
-    // before handed over: its buffer and any overspend (its leftover went to the buffer and savings)
-    const own = ledger.periods.find((p) => p.start === win.from);
-    const open = own && ledger.periods[0] !== own ? L.r2(L.num(own.carryIn) + L.num(own.bufStart)) : L.r2(freeAfter(L.addDays(win.from, -1)) - monthEnd);
-    const left = freeAfter(end);
-    const bufNow = bufferAfter(end);
-    const pri = L.r2(left + spentDaily); // everything the window had for daily spending
-    const fresh = L.r2(pri - open);       // of which new money that came in during it
-    // rent on: income in, minus what went to savings, reserves, rent & utilities (and the like), minus spent = left
+    if (!per) return null;
+    const to = win.to < today ? win.to : today;
+    const it = ledger.items || { exp: [], inc: [] };
+    const inR = (x, f) => x[f] >= win.from && x[f] <= to;
+    // income by the month it's for (an early salary counts in the month it pays for)
+    const income = L.r2(it.inc.reduce((a, i) => (inR(i, 'bdate') && (isInvestInc(i) || countsAsIncome(i)) ? a + L.num(i.amount) : a), 0));
+    const investOut = L.r2(((ledger.invest && ledger.invest.exps) || []).reduce((a, e) => (inR(e, 'date') ? a + L.num(e.amount) : a), 0));
+    const spentAll = L.r2(L.num(per.spent) - investOut), spentDaily = L.r2(per.daily);
+    const bufNow = per.isCurrent ? L.num(ledger.bufferLeft) : L.num(per.bufLeftEnd);
+    const left = L.r2(L.num(per.leftover) + bufNow);
+    const open = L.r2(L.num(per.carryIn) + L.num(per.bufStart)); // what last month handed over
+    const pri = L.r2(left + spentDaily);
+    const fresh = L.r2(pri - open);
     const other = L.r2(open + income - spentAll - left);
-    const savings = L.r2(saving); // this window's own monthly saving only
-    return { income, saving, savings, held, pri, fresh, open, other, buf: bufNow, spent: fixedOn() ? spentAll : spentDaily, left };
+    const savings = L.r2(per.saving);
+    return { income, saving: savings, savings, pri, fresh, open, other, buf: bufNow, spent: fixedOn() ? spentAll : spentDaily, left };
   }
-  // Money free to spend after day d (that day's spending and holds done), buffer put aside included.
-  function dayRow(d) { return d && ledger.statsFrom && d >= ledger.statsFrom ? L.daysInRange(ledger, d, d, today)[0] : null; }
-  function freeAfter(d) {
-    const x = dayRow(d);
-    if (!x || x.pool === undefined) return 0;
-    // the pool is the morning's; a buffer draw comes back after the day, an end-of-day hold goes out (into the buffer)
-    return L.r2(x.pool + L.num(x.buf) - x.before - x.spent - L.num(x.bufEnd) + L.num(x.bufLeft));
-  }
-  function bufferAfter(d) { const x = dayRow(d); return x ? L.num(x.bufLeft) : 0; }
   function payToPayHtml() {
     const rows = [];
     for (const w of payWindows().reverse()) {
@@ -1386,7 +1367,7 @@
       const src = $('#iSrc').value;
       const kind = src === 'Salary' ? 'salary' : src === 'Advance' ? 'advance' : 'other';
       state.incomes.push({ id: uid(), date: $('#iDate').value || today, amount: L.r2(amt), source: src, kind, note: '' }); save();
-      toast(kind === 'advance' ? 'Advance added, salary expectation kept' : 'Income added'); render();
+      toast(kind === 'advance' ? 'Advance added' : 'Income added'); render();
     };
     if (!showCalc) {
       const usCalc = bindUsSalary(v);
@@ -1441,9 +1422,8 @@
       const idx = Math.max(0, ledger.periods.length - 1 + ui.statsOffset);
       ui.statsOffset = idx - (ledger.periods.length - 1);
       const per = ledger.periods[idx];
-      // Pay to pay: from an early advance (or salary) if this month had one, to the day before next pay day.
-      const pr = L.payRange(state, per.start, today);
-      from = pr.from; to = per.end; label = `${dShort(from)} to ${dShort(per.end)}`;
+      // the budget month: from its advance (or pay day) to the day before the next one
+      from = per.start; to = per.end; label = `${dShort(from)} to ${dShort(per.end)}`;
       days = L.daysInRange(ledger, from, to, today);
       const byDate = Object.fromEntries(days.map((d) => [d.date, d]));
       const startD = ledger.statsFrom > from ? ledger.statsFrom : from;
@@ -1454,8 +1434,7 @@
                      Limit minus Spent is exactly what's left at the end of the day (Spent above Limit = over).
          Even pace = where Spent would be with the month's spending money spread evenly over its budget days.
                      It follows the Limit as money comes and goes; one-off payments (rent, reserves) count on
-                     their own day instead of being spread. On the last day it meets the Limit.
-         Days before pay day (an early advance) show only Spent: they were last month's money. */
+                     their own day instead of being spread. On the last day it meets the Limit. */
       const isHol = ledger.isHoliday || (() => false);
       const p0 = startD > per.start ? startD : per.start;
       const K = Math.max(1, L.budgetDaysBetween(p0, per.end, isHol));
@@ -1688,10 +1667,11 @@
     $('#gMonthly').onchange = (e) => {
       const from = L.num(s.monthlySaving), to = L.num(e.target.value);
       if (from === to) return;
+      // (always logged, whatever the day: months already over keep the saving they had)
       const old = (s.savingLog || []).filter((x) => x.date >= L.addDays(today, -400));
       const same = old.find((x) => x.date === today); // changed twice today: one change
       s.savingLog = old.filter((x) => x.date !== today);
-      if (per && today > per.start) s.savingLog.push({ date: today, from: same ? L.num(same.from) : from, to });
+      s.savingLog.push({ date: today, from: same ? L.num(same.from) : from, to });
       s.monthlySaving = to; save(); render(); toast('New saving counts from today');
     };
   }
@@ -1729,13 +1709,15 @@
   function openExpense(item, date) {
     const isNew = !item;
     const e = item || { date: date || today, amount: '', place: '', note: '' };
+    const locked = !isNew && inLockedMonth(item, 'e'); // a closed month counted it: amount and date stay
     openSheet(`<h3>${isNew ? 'New expense' : 'Edit expense'}${e.bankId ? `<span class="tag">from ${esc(bankLabel())}</span>` : ''}</h3>
-      <div class="field"><input id="eAmt" class="amount-input num" inputmode="decimal" placeholder="0,00" value="${e.amount || ''}"></div>
+      ${locked ? '<div class="small muted" style="margin:-4px 0 8px">Closed month: amount and date stay as counted.</div>' : ''}
+      <div class="field"><input id="eAmt" class="amount-input num" inputmode="decimal" placeholder="0,00" value="${e.amount || ''}" ${locked ? 'disabled' : ''}></div>
       <div class="field"><label>Where</label><input id="ePlace" list="placeList" value="${esc(e.place)}" placeholder="Rimi, Circle K, Wolt…">
         <datalist id="placeList">${recentPlaces().map((p) => `<option value="${esc(p)}">`).join('')}</datalist>
         <div class="place-suggest">${recentPlaces().slice(0, 6).map((p) => `<button type="button" data-p="${esc(p)}">${esc(p)}</button>`).join('')}</div></div>
       <div class="field-row">
-        <div class="field"><label>Date</label><input id="eDate" type="date" value="${e.date}"></div>
+        <div class="field"><label>Date</label><input id="eDate" type="date" value="${e.date}" ${locked ? 'disabled' : ''}></div>
         <div class="field"><label>Note</label><input id="eNote" value="${esc(e.note)}"></div>
       </div>
       <div class="field"><label>Category</label><select id="eInd">${(() => {
@@ -1750,9 +1732,9 @@
       setTimeout(() => isNew && $('#eAmt', b).focus(), 50);
       $$('.place-suggest button', b).forEach((x) => (x.onclick = () => ($('#ePlace', b).value = x.dataset.p)));
       $('#eSave', b).onclick = () => {
-        const amt = L.num($('#eAmt', b).value);
+        const amt = locked ? L.num(item.amount) : L.num($('#eAmt', b).value);
         if (amt <= 0) return toast('Enter an amount');
-        const rec = Object.assign(item || { id: uid(), created: Date.now() }, { amount: L.r2(amt), place: $('#ePlace', b).value.trim() || 'Unknown', date: $('#eDate', b).value || today, note: $('#eNote', b).value.trim() });
+        const rec = Object.assign(item || { id: uid(), created: Date.now() }, { amount: L.r2(amt), place: $('#ePlace', b).value.trim() || 'Unknown', date: locked ? item.date : $('#eDate', b).value || today, note: $('#eNote', b).value.trim() });
         const ind = $('#eInd', b).value, wasInv = isNew ? false : isInvestExp(item);
         if (ind) rec.industry = ind; else delete rec.industry; // this one transaction only; the shop's other payments keep their category
         if (ind && $('#eIndAll', b).checked) { // or the whole shop: its past and future payments too
@@ -1764,7 +1746,8 @@
         if (isNew) state.expenses.push(rec);
         else if (rec.bankId) rec.edited = true; // your edit wins over later bank updates
         save(); closeSheet(); render();
-        toast(rec.date < openFrom() ? 'Saved. That month is closed, so it counts in this month' : isNew ? 'Saved' : 'Updated', rec.date < openFrom() ? 5000 : undefined);
+        const late = !locked && rec.date < openFrom();
+        toast(late ? 'Saved. That month is closed, so it counts in this month' : isNew ? 'Saved' : 'Updated', late ? 5000 : undefined);
         if (askInvest) openInvestSetup(window.Industry.brandKey(rec.bankPlace || rec.place)); // pick where it goes out and comes back
       };
       if (!isNew) $('#eDel', b).onclick = () => {
@@ -1783,17 +1766,19 @@
     const isNew = !item;
     const e = item || { date: date || today, amount: '', source: 'Salary', kind: 'salary', note: '' };
     const kind = e.kind || L.incomeKind(e);
+    const locked = !isNew && inLockedMonth(item, 'i'); // a closed month counted it: amount, date and kind stay
     openSheet(`<h3>${isNew ? 'New income' : 'Edit income'}${e.bankId ? `<span class="tag">from ${esc(bankLabel())}</span>` : ''}</h3>
-      <div class="field"><input id="nAmt" class="amount-input num" inputmode="decimal" placeholder="0,00" value="${e.amount || ''}"></div>
+      ${locked ? '<div class="small muted" style="margin:-4px 0 8px">Closed month: amount, date and kind stay as counted.</div>' : ''}
+      <div class="field"><input id="nAmt" class="amount-input num" inputmode="decimal" placeholder="0,00" value="${e.amount || ''}" ${locked ? 'disabled' : ''}></div>
       <div class="field-row">
         <div class="field"><label>Source</label><input id="nSrc" list="srcList" value="${esc(e.source)}"><datalist id="srcList">${['Salary', 'Advance', 'Bonus', 'Side job', 'Gift', 'Refund', 'Other'].map((s) => `<option value="${s}">`).join('')}</datalist></div>
-        <div class="field"><label>Date</label><input id="nDate" type="date" value="${e.date}"></div>
+        <div class="field"><label>Date</label><input id="nDate" type="date" value="${e.date}" ${locked ? 'disabled' : ''}></div>
       </div>
-      <div class="field"><label>Counts as</label><select id="nKind">
+      <div class="field"><label>Counts as</label><select id="nKind" ${locked ? 'disabled' : ''}>
         <option value="salary" ${kind === 'salary' ? 'selected' : ''}>Salary (full / final)</option>
         <option value="advance" ${kind === 'advance' ? 'selected' : ''}>Salary advance (part of salary)</option>
         <option value="other" ${kind === 'other' ? 'selected' : ''}>Other money in</option></select>
-        <div class="hint">An advance keeps the expected salary until the final salary arrives.</div></div>
+        <div class="hint">An advance starts the budget month; the monthly saving comes off when the salary arrives.</div></div>
       <label class="toggle" id="nIncRow" ${kind === 'other' ? '' : 'hidden'}><span>Counts as income</span><input type="checkbox" id="nInc" ${item ? (countsAsIncome(item) ? 'checked' : '') : 'checked'}></label>
       <div class="field"><label>Note</label><input id="nNote" value="${esc(e.note)}"></div>
       <div class="actions">${isNew ? '' : '<button class="btn danger" id="nDel">Delete</button>'}<button class="btn primary" id="nSave">Save</button></div>`, (b) => {
@@ -1801,9 +1786,9 @@
       $('#nKind', b).addEventListener('change', () => { $('#nIncRow', b).hidden = $('#nKind', b).value !== 'other'; });
       setTimeout(() => isNew && $('#nAmt', b).focus(), 50);
       $('#nSave', b).onclick = () => {
-        const amt = L.num($('#nAmt', b).value);
+        const amt = locked ? L.num(item.amount) : L.num($('#nAmt', b).value);
         if (amt <= 0) return toast('Enter an amount');
-        const rec = Object.assign(item || { id: uid() }, { amount: L.r2(amt), source: $('#nSrc', b).value.trim() || 'Income', kind: $('#nKind', b).value, date: $('#nDate', b).value || today, note: $('#nNote', b).value.trim() });
+        const rec = Object.assign(item || { id: uid(), created: Date.now() }, { amount: L.r2(amt), source: $('#nSrc', b).value.trim() || 'Income', kind: locked ? item.kind : $('#nKind', b).value, date: locked ? item.date : $('#nDate', b).value || today, note: $('#nNote', b).value.trim() });
         // this one payment: income or not (only asked for "other" money; the payer's sorting is the default)
         if (rec.kind === 'other') { const want = $('#nInc', b).checked; const byPayer = incomeSort()[incKey(rec)] !== 'out'; if (want === byPayer) delete rec.notIncome; else rec.notIncome = !want; }
         else delete rec.notIncome;
@@ -2481,23 +2466,6 @@
     else toast('Recovery code copied. Paste it into your notes.', 4000);
     state.settings.backup.codeSaved = true; save(); render();
   }
-  function openConnectPrompt() {
-    openSheet(`<h3>Connect your bank?</h3>
-      <p class="small muted">Link America First Credit Union and your spending fills in by itself. You can also do it later in Settings.</p>
-      ${plaidKeysHtml()}
-      <button class="btn primary block" id="cpGo">Connect America First CU</button>
-      <div class="actions" style="margin-top:10px"><button class="btn ghost block" id="cpLater">Later</button></div>`, (b) => {
-      const readKeys = bindPlaidKeys(b);
-      $('#cpGo', b).onclick = () => {
-        readKeys();
-        const bk = state.settings.bank; bk.provider = 'plaid'; bk.bankName = 'America First CU'; bk.country = 'US'; save();
-        if (!bk.plaidId || !bk.plaidSecret) return toast('Paste your Plaid client_id and secret first', 4000);
-        bankConnect();
-      };
-      $('#cpLater', b).onclick = closeSheet;
-    });
-  }
-
   // ---------------- encrypted cloud backup (your Worker, one slot, at most 3 a day) ----------------
   // On by default for everyone: encrypted with your own passphrase if you set one, otherwise with this install's secret.
   const backupReady = () => !!(bridgeUrl() && (isOwner() || state.settings.account.uid) && backupKey() && backupKey().length >= 8 && state.settings.startDate);
@@ -2872,6 +2840,15 @@
     $('#lvInfo', b).onclick = () => AB().openAppInfo();
     $('#lvOn', b).onchange = (e) => { state.settings.liveEnabled = e.target.checked; AB().setLiveEnabled(e.target.checked); save(); render(); };
     $('#lvPk', b).onchange = (e) => AB().setWatchedPackages(e.target.value.trim());
+  }
+
+  // Test hook (only when a test harness sets window.__BUDGET_TEST__ before loading): the checks in tests/ use it.
+  if (window.__BUDGET_TEST__) {
+    window.__budget = {
+      get state() { return state; }, get ledger() { return ledger; }, get today() { return today; }, L,
+      render, recompute, save, uid, withCatchup, catchPlan, autoPlan, bufferPlan: () => bufferPlan(false), bufHaveLive, realLimits, realDay,
+      payWindows, windowFigures, countsAsIncome, setReserveStatus, waitingPay, isFixedE, bufCfg,
+    };
   }
 
   // Called by the Android app: on returning from the background, and when a payment notification arrives.
