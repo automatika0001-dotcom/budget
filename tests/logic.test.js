@@ -592,7 +592,7 @@ t('the month before an advance ends when it arrives: its leftover goes to saving
   assert.strictEqual(lg.current.incomeExpected, false);
   const st4 = JSON.parse(JSON.stringify(st3)); st4.incomes.push({ id: 's2', date: '2026-10-16', amount: 900, source: 'SIMPLEX', note: 'Darba alga' });
   near(L.buildLedger(st4, '2026-10-20').current.leftover, 1130, 'once the salary is in, it counts as it came');
-  assert.strictEqual(L.buildLedger(st3, '2026-10-10').current.end, '2026-11-04', 'planned to end the day before the next advance is due');
+  assert.strictEqual(L.buildLedger(st3, '2026-10-10').current.end, '2026-11-16', 'planned to the day before pay day: no advance is assumed');
 });
 t('pay day without the pay: the month before runs on until it lands, then the new month starts that day', () => {
   const base = { settings: { payDay: 17, monthlySaving: 300, startDate: '2026-08-17', statsFrom: '2026-08-17', useExpected: false }, adjustments: [], reserves: [],

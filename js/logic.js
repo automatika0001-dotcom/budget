@@ -75,19 +75,16 @@
   // A budget month starts when its advance arrives (up to 15 days before pay day), or on pay day when there is
   // none. shifts: { payDate: advanceDate }. The app's first month keeps its pay-day end (its start balance was set
   // against it), so an advance only moves a pay day whose month before began on or after the start date.
-  // An advance that hasn't come yet is expected on the same day of the month as the last one (while that day is
-  // still ahead): the running month is planned to end the day before it. If it doesn't come, the month simply
-  // runs on to pay day.
+  // Only an advance that has arrived starts a month early: until then a month is planned to run to the day
+  // before the next pay day.
   function advanceShifts(state, today) {
     // (advanceFrom: months already running when this rule came in keep their pay-day ends; rebalances typed in
     // them were against those months, so only advances from that day on move a month's start)
     const s = state.settings || {}, payDay = s.payDay || 1, sd = s.startDate || '', from = s.advanceFrom || '', shifts = {};
-    let last = null;
     for (const it of state.incomes || []) {
       if (!it || it.ignored || !it.date || incomeKind(it) !== 'advance') continue;
       const p = periodFor(it.date, payDay), P = p.next;
       if (diffDays(it.date, P) > EARLY_ADVANCE_DAYS) continue;
-      if (!last || it.date > last) last = it.date;
       if (it.date < from || p.start < sd) continue;
       if (!shifts[P] || it.date < shifts[P]) shifts[P] = it.date;
     }
@@ -104,16 +101,6 @@
       // (only for someone who gets a salary: last month's landed)
       const prev = periodFor(addDays(P, -1), payDay).start;
       if (P >= from && P > sd && !shifts[P] && diffDays(P, today) <= LATE_PAY_DAYS && !hasPay(state, P, addDays(today, 1)) && hasPay(state, prev, P)) shifts[P] = addDays(today, 1);
-    }
-    if (last && today) {
-      const day = +last.slice(8, 10), p0 = periodFor(today, payDay);
-      for (const P of [p0.next, periodFor(p0.next, payDay).next]) {
-        if (shifts[P] || P < from) continue;
-        const d = parse(P); let y = d.getUTCFullYear(), m = d.getUTCMonth();
-        if (day >= d.getUTCDate()) { m--; if (m < 0) { m = 11; y--; } }
-        const pred = ymd(new Date(Date.UTC(y, m, Math.min(day, daysInMonth(y, m)))));
-        if (pred > today && pred >= from && diffDays(pred, P) <= EARLY_ADVANCE_DAYS) shifts[P] = pred;
-      }
     }
     return shifts;
   }
