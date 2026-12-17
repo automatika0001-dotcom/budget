@@ -1680,10 +1680,11 @@
       <div class="card"><h2>History</h2><div class="table-wrap"><table class="hist num">
         <tr><th>Period</th><th>Allowance</th><th>Spent</th><th>Carried</th><th>Saved</th></tr>
         ${hist.map((p) => `<tr><td>${dShort(p.start)}${p.isCurrent ? ' <span class="tag">now</span>' : ''}</td><td>${fmtEUR0.format(p.effective)}</td><td>${fmtEUR0.format(p.spent)}</td>
-          <td class="${(p.carryOut ?? 0) < 0 ? 'bad' : (p.carryOut ?? 0) > 0 ? 'good' : ''}">${p.isCurrent ? '…' : fmtEUR0.format(p.carryOut)}</td><td>${fmtEUR0.format(p.saved)}</td></tr>`).join('')}
-      </table></div></div>`;
+          <td class="${(p.carryOut ?? 0) < 0 ? 'bad' : (p.carryOut ?? 0) > 0 ? 'good' : ''}">${p.isCurrent ? '…' : fmtEUR0.format(p.carryOut)}</td>${p.isCurrent ? `<td>${fmtEUR0.format(p.saved)}</td>` : `<td class="tap-cell ${p.savedFixed ? 'edited' : ''}" data-saved="${p.start}">${fmtEUR0.format(p.saved)}${p.savedFixed ? ' ✎' : ''}</td>`}</tr>`).join('')}
+      </table></div><div class="small muted" style="margin-top:6px">Tap a past month's Saved to correct it.</div></div>`;
     const bind = (id, key) => ($(id).onchange = (e) => { s[key] = L.num(e.target.value); save(); render(); });
     bind('#gGoal', 'goal'); bind('#gStart', 'startingSaved');
+    v.querySelectorAll('[data-saved]').forEach((c) => (c.onclick = () => openSavedFix(c.dataset.saved)));
     // A new monthly saving always counts from today: the days already behind you keep the limit they had.
     $('#gMonthly').onchange = (e) => {
       const from = L.num(s.monthlySaving), to = L.num(e.target.value);
@@ -1694,6 +1695,22 @@
       if (per && today > per.start) s.savingLog.push({ date: today, from: same ? L.num(same.from) : from, to });
       s.monthlySaving = to; save(); render(); toast('New saving counts from today');
     };
+  }
+
+  // Correct a past month's saved amount (only the savings record; the month's spending stays as it was).
+  function openSavedFix(start) {
+    const per = ledger.periods.find((p) => p.start === start);
+    if (!per) return;
+    const fix = state.settings.savedFix || (state.settings.savedFix = {});
+    const auto = per.savedFixed ? L.num(per.savedAuto) : L.num(per.saved);
+    openSheet(`<h3>Saved ${dShort(per.start)} to ${dShort(per.end)}</h3>
+      ${boxesHtml([['Worked out', money(auto)], per.savedFixed ? ['Yours', money(per.saved), 'good'] : null])}
+      <div class="field"><label>Really saved, ${SYM}</label><input id="sfAmt" class="num" inputmode="decimal" value="${per.saved}"></div>
+      <div class="actions"><button class="btn primary" id="sfSave">Save</button>${per.savedFixed ? '<button class="btn" id="sfAuto">Use worked out</button>' : ''}</div>`, (el) => {
+      $('#sfSave', el).onclick = () => { fix[start] = L.r2(L.num($('#sfAmt', el).value)); save(); closeSheet(); render(); toast('Saved amount corrected'); };
+      const a = $('#sfAuto', el);
+      if (a) a.onclick = () => { delete fix[start]; save(); closeSheet(); render(); toast('Back to the worked out amount'); };
+    });
   }
 
   // ---------------- SHEETS ----------------

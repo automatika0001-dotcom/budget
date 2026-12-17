@@ -245,6 +245,10 @@
     const isHoliday = makeHolidayCheck(s.vacations);
     const periods = [];
     let savedTotal = num(s.startingSaved);
+    // A past month's saved amount typed in by hand (History on Goal) replaces the worked-out one in the savings
+    // total. It's only the record of what was saved: it doesn't change any month's spending money.
+    const savedFix = s.savedFix || {};
+    const fixSaved = (per) => { const f = savedFix[per.start]; if (f !== undefined && f !== null && f !== '') { per.savedAuto = per.saved; per.saved = r2(num(f)); per.savedFixed = true; } };
     let carry = num(s.openingCarry);
     let bufLeft = 0, bufMorning = 0; // buffer money still put aside (carried from month to month); this morning's
     if (!s.startDate || s.startDate > today) return { periods, savedTotal, current: null, spentByDay, fixedByDay, incomeByDay, adjByDay, more, statsFrom, isHoliday };
@@ -259,6 +263,7 @@
         carry = num(per.carryOut);
         if (per.bufLeftEnd !== undefined) bufLeft = num(per.bufLeftEnd);
         else for (const m of [bufHolds, bufHoldsEnd]) for (const d in m) if (d >= per.start && d <= per.end) bufLeft = Math.max(0, r2(bufLeft + m[d])); // locked before buffers had draws
+        fixSaved(per);
         savedTotal += num(per.saved);
         periods.push(per);
         p = PF(p.next);
@@ -371,6 +376,7 @@
         const over = Math.max(0, spent - effective);
         per.overspend = r2(over); per.saved = r2(S - over);
       }
+      if (!isCurrent) fixSaved(per);
       savedTotal += per.saved;
       periods.push(per);
       p = PF(p.next);
