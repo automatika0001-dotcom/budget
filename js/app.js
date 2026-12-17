@@ -193,6 +193,7 @@
       if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: per.end, amount: L.r2(put), end: true }]); // after that day: it keeps its budget
       bf.start = L.addDays(per.end, 1);
       if (need - put <= 0.004) { if (!bf.full) bf.builtOn = per.end; bf.full = true; }
+      else bf.target = null; // still missing: the new month gets a new goal date
       save(); ledger = L.buildLedger(state, today, opts);
     }
     // A finished month is locked 3 days after it ends (late bank bookings): its results never change again.

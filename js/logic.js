@@ -245,6 +245,7 @@
       // expected salary is still used (advance counts toward it). Other income adds on top.
       // `before` (a time) limits it to entries that already existed then; used to replay rebalances.
       const exp = s.useExpected ? num(s.expectedNet) : 0;
+      const payWait = addDays(p.pay || p.start, 7); // a salary landing up to a week after pay day counts from the month's start
       // Was this entry already part of the picture when the rebalance (made at time t on day d) was typed?
       // Bank money dated before that day was already in the account; anything else counts if it existed then.
       let rbDay = null;
@@ -259,9 +260,10 @@
         }
         let income = r2(salary + advance + other), incomeExpected = false, salaryToCome = 0;
         if (exp > 0 && !hasSalary && advance < exp) { incomeExpected = true; salaryToCome = r2(exp - advance); income = r2(other + exp); }
-        else if (!hasSalary && p.pay && p.start < p.pay && advance > 0) {
-          // a month opened by its advance: the salary (as much as the last one) is still to come this month,
-          // so the month is planned with it from day one
+        else if (!hasSalary && today <= payWait) {
+          // the salary is still to come: a month opened by its advance, or pay day came and the pay hasn't
+          // landed yet (it gets a week). The month is planned with it (as much as the last one) from day one,
+          // so the budget keeps working until it arrives.
           let ls = 0, ld = '';
           for (const it of incomesB) if (incomeKind(it) === 'salary' && it.bdate < p.start && it.bdate > ld) { ld = it.bdate; ls = num(it.amount); }
           if (ls > 0) { incomeExpected = true; salaryToCome = r2(ls); income = r2(salary + advance + other + ls); }
@@ -276,6 +278,7 @@
       if (!incomeExpected) {
         for (const it of incomesB) {
           if (it.bdate < p.start || it.bdate > p.end || it.bdate <= p.start || it.bdate > today) continue;
+          if (incomeKind(it) === 'salary' && it.bdate <= payWait) continue; // (late pay: counted from day one)
           incomeSteps[it.bdate] = r2((incomeSteps[it.bdate] || 0) + num(it.amount));
           incomeLater += num(it.amount);
         }
