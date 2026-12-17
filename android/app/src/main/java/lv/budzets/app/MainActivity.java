@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
         s.setDatabaseEnabled(true);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setAllowFileAccess(false);
-        s.setMediaPlaybackRequiresUserGesture(true);
+        s.setMediaPlaybackRequiresUserGesture(false); // the Liquid glass skin plays a muted nature film behind the app
 
         web.addJavascriptInterface(new Bridge(), "AndroidBridge");
 
@@ -199,7 +199,7 @@ public class MainActivity extends Activity {
 
         @JavascriptInterface
         public int nativeVersion() {
-            return 5;
+            return 6;
         }
 
         /** Find my phone: the Worker address and the owner password the phone checks it with. */
