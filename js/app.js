@@ -1678,9 +1678,8 @@
         <div class="field"><label>Already saved before starting, ${SYM}</label><input id="gStart" class="num" inputmode="decimal" value="${s.startingSaved}"></div>
       </div>
       <div class="card"><h2>History</h2><div class="table-wrap"><table class="hist num">
-        <tr><th>Period</th><th>Allowance</th><th>Spent</th><th>Carried</th><th>Saved</th></tr>
-        ${hist.map((p) => `<tr><td>${dShort(p.start)}${p.isCurrent ? ' <span class="tag">now</span>' : ''}</td><td>${fmtEUR0.format(p.effective)}</td><td>${fmtEUR0.format(p.spent)}</td>
-          <td class="${(p.carryOut ?? 0) < 0 ? 'bad' : (p.carryOut ?? 0) > 0 ? 'good' : ''}">${p.isCurrent ? '…' : fmtEUR0.format(p.carryOut)}</td>${p.isCurrent ? `<td>${fmtEUR0.format(p.saved)}</td>` : `<td class="tap-cell ${p.savedFixed ? 'edited' : ''}" data-saved="${p.start}">${fmtEUR0.format(p.saved)}${p.savedFixed ? ' ✎' : ''}</td>`}</tr>`).join('')}
+        <tr><th>Month</th><th>Saved</th></tr>
+        ${hist.map((p) => `<tr><td>${dShort(p.start)} to ${dShort(p.end)}${p.isCurrent ? ' <span class="tag">now</span>' : ''}</td>${p.isCurrent ? `<td>${fmtEUR0.format(p.saved)}</td>` : `<td class="tap-cell ${p.savedFixed ? 'edited' : ''}" data-saved="${p.start}">${fmtEUR0.format(p.saved)}${p.savedFixed ? ' ✎' : ''}</td>`}</tr>`).join('')}
       </table></div><div class="small muted" style="margin-top:6px">Tap a past month's Saved to correct it.</div></div>`;
     const bind = (id, key) => ($(id).onchange = (e) => { s[key] = L.num(e.target.value); save(); render(); });
     bind('#gGoal', 'goal'); bind('#gStart', 'startingSaved');
