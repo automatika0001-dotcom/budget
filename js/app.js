@@ -415,9 +415,11 @@
     }
     // missing some: building (refilling) toward the goal. A refill gets its own goal date, as many days as the
     // full build would take for the part that's missing.
-    if (bf.full || !bf.target) {
+    // (a refill whose goal date was set in an earlier month gets a new one in this month)
+    const stale = bf.builtOn && (!bf.targetFrom || bf.targetFrom < ledger.current.start);
+    if (bf.full || !bf.target || stale) {
       const tgt = L.addDays(today, refillDays(bf, need, total) - 1);
-      if (sideEffects) { bf.full = false; bf.target = tgt; save(); }
+      if (sideEffects) { bf.full = false; bf.target = tgt; bf.targetFrom = today; save(); }
       else bf = Object.assign({}, bf, { target: tgt });
     }
     // Like catch-up: measured against the even pace and worked out again every day, live. Today's budget is the

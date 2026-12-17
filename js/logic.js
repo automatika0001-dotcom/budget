@@ -103,7 +103,7 @@
       const P = periodFor(today, payDay).start;
       // (only for someone who gets a salary: last month's landed)
       const prev = periodFor(addDays(P, -1), payDay).start;
-      if (P >= from && P > sd && !shifts[P] && diffDays(P, today) <= LATE_PAY_DAYS && !hasPay(state, P, today) && hasPay(state, prev, P)) shifts[P] = addDays(today, 1);
+      if (P >= from && P > sd && !shifts[P] && diffDays(P, today) <= LATE_PAY_DAYS && !hasPay(state, P, addDays(today, 1)) && hasPay(state, prev, P)) shifts[P] = addDays(today, 1);
     }
     if (last && today) {
       const day = +last.slice(8, 10), p0 = periodFor(today, payDay);

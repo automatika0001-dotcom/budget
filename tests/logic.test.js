@@ -609,6 +609,10 @@ t('pay day without the pay: the month before runs on until it lands, then the ne
   assert.strictEqual(prev.end, '2026-10-18'); near(prev.leftover, -30, 'overspent while waiting: carried over to be paid back');
   near(c.current.carryIn, -30); near(c.current.leftover, 670, '1000 - 300 saving - 30 paid back');
   near(L.buildLedger(b, '2026-10-30').current.leftover, 670, 'never assumes a salary that is not there');
+  const d = JSON.parse(JSON.stringify(base)); d.incomes.push({ id: 's3', date: '2026-10-17', amount: 1000, source: 'SIMPLEX', note: 'Darba alga' });
+  const e = L.buildLedger(d, '2026-10-17');
+  assert.strictEqual(e.current.start, '2026-10-17', 'pay landing on pay day itself opens the new month');
+  near(e.current.leftover, 700);
 });
 console.log('pay range tests passed');
 
