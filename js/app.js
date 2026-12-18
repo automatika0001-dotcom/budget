@@ -432,11 +432,10 @@
       else bf = Object.assign({}, bf, { target: tgt });
     }
     // Like catch-up: measured against the even pace and worked out again every day, live. Today's budget is the
-    // even pace minus what's still missing spread over the days left to the goal date, never under the minimum
-    // (then it takes longer). Going over today makes what's missing bigger, so tomorrow's budget drops.
+    // even pace minus what's still missing spread over the days left to the goal date. Going over today makes what's missing bigger, so tomorrow's budget drops.
     const isHol = ledger.isHoliday || (() => false);
     const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || L.typicalDaily(ledger);
-    const min = Math.max(0, L.num(bf.min));
+    const min = 0; // no separate minimum: the days (or the daily budget) you set decide it
     const goalDate = bf.target && bf.target >= today ? bf.target : today;
     const limitFor = (date, raw, missing) => {
       if (isHol(date) || missing <= 0.004) return raw;
@@ -607,7 +606,7 @@
       };
     });
   }
-  // Buffer: set an extra amount aside. Amount, days, daily budget while building and the minimum are linked:
+  // Buffer: set an extra amount aside. Amount, days and the daily budget while building are linked:
   // change any of them and the others follow as you type. With catch-up still running, the buffer waits and is
   // built right after it (the days count from then). Or set the daily budget you want afterwards instead.
   // Switching the buffer on again: start building toward the same goal, from what you already have.
@@ -628,7 +627,7 @@
     });
   }
   // Set up a buffer: the goal, and either the days or the daily budget while building (the other follows as you
-  // type), never under the minimum. Same model as the live plan: each day sets aside the even pace minus that
+  // type). Same model as the live plan: each day sets aside the even pace minus that
   // day's budget, so days = still to go / (even pace - budget).
   function openBuffer(ts, editing) {
     const bf = bufCfg(), isHol = ledger.isHoliday || (() => false);
@@ -639,7 +638,6 @@
     const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || L.typicalDaily(ledger);
     // what you have toward it: under the even pace (negative when behind, which has to be made up first)
     const have = queued ? 0 : L.r2(L.num(ledger.bufferMorning) + paceAhead()); // what's put aside counts too
-    const minDef = bf.min > 0 ? bf.min : Math.max(0, Math.floor(L.typicalDaily(ledger) * 0.5));
     const gDef = bf.total > 0 ? bf.total : '';
     const dDef = bf.days || 14;
     openSheet(`<h3>Buffer</h3>
@@ -648,11 +646,10 @@
       <div class="field"><label>Buffer goal, ${SYM}</label><input id="bfG" class="num" inputmode="decimal" value="${gDef}"></div>
       <div class="field"><label>Days to build it</label><input id="bfDays" class="num" inputmode="numeric" value="${dDef}"><div class="hint" id="bfHint"></div></div>
       <div class="field"><label>Daily budget while building, ${SYM}</label><input id="bfBud" class="num" inputmode="decimal"></div>
-      <div class="field"><label>Minimum, ${SYM} a day</label><input id="bfMin" class="num" inputmode="decimal" value="${minDef}"></div>
       <button class="btn primary block" id="bfGo">${editing ? 'Save' : queued ? 'Build it after catch-up' : 'Start building'}</button>`, (b) => {
-      const gi = $('#bfG', b), di = $('#bfDays', b), bi = $('#bfBud', b), mi = $('#bfMin', b), hint = $('#bfHint', b), go = $('#bfGo', b);
+      const gi = $('#bfG', b), di = $('#bfDays', b), bi = $('#bfBud', b), hint = $('#bfHint', b), go = $('#bfGo', b);
       const need = () => Math.max(0, L.r2(L.num(gi.value) - have));
-      const minNow = () => Math.max(0, L.num(mi.value));
+      const minNow = () => 0; // set either the days or the daily budget: the other follows
       const fewest = () => (rate - minNow() > 0.004 ? Math.max(1, Math.ceil(need() / (rate - minNow()) - 1e-9)) : null);
       const budFor = (n) => L.r2(Math.max(minNow(), rate - need() / Math.max(1, n)));
       const daysFor = (B) => (rate - B > 0.004 ? Math.max(1, Math.ceil(need() / (rate - B) - 1e-9)) : null);
@@ -660,17 +657,17 @@
         const n = parseInt(di.value, 10) || 0, lo = fewest(), B = L.num(bi.value), G = L.num(gi.value);
         const badDays = need() > 0.004 && (!lo || n < lo), badBud = need() > 0.004 && B >= rate;
         di.classList.toggle('bad-input', badDays); bi.classList.toggle('bad-input', badBud);
-        hint.textContent = !(G > 0) ? '' : need() <= 0.004 ? 'You already have it: it goes into the buffer right away' : lo ? `Fewest days: ${lo}` : 'Lower the minimum: it is at the even pace';
+        hint.textContent = !(G > 0) ? '' : need() <= 0.004 ? 'You already have it: it goes into the buffer right away' : lo ? `Fewest days: ${lo}` : 'Nothing to spend: the even pace is 0';
         go.disabled = !(G > 0) || badDays || badBud;
       };
       const fromDays = () => { const n = parseInt(di.value, 10) || 0; if (n >= 1) bi.value = budFor(Math.max(n, fewest() || n)); check(); };
       const fromBud = () => { const n = daysFor(Math.max(minNow(), L.num(bi.value))); di.value = n || ''; check(); };
-      gi.oninput = fromDays; di.oninput = fromDays; bi.oninput = fromBud; mi.oninput = fromDays;
+      gi.oninput = fromDays; di.oninput = fromDays; bi.oninput = fromBud;
       fromDays();
       go.onclick = () => {
         const G = L.num(gi.value), n = Math.max(1, parseInt(di.value, 10) || 1);
         state.settings.buffer = { v: 3, on: true, start: s0, began: editing && bf.began && !queued ? bf.began : s0, days: n, target: L.addDays(s0, n - 1),
-          min: L.r2(minNow()), budget: L.num(bi.value), debt: L.r2(need()), total: L.r2(G), carried: 0, waiting: queued, holds: bf.holds || [], builtOn: editing ? bf.builtOn : undefined, bufV4: true };
+          budget: L.num(bi.value), debt: L.r2(need()), total: L.r2(G), carried: 0, waiting: queued, holds: bf.holds || [], builtOn: editing ? bf.builtOn : undefined, bufV4: true };
         save(); closeSheet(); render(); toast(queued ? 'Buffer will be built after catch-up' : editing ? 'Buffer updated' : 'Building a buffer');
       };
     });
