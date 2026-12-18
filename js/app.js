@@ -431,17 +431,14 @@
       if (sideEffects) { bf.full = false; bf.target = tgt; bf.targetFrom = today; save(); }
       else bf = Object.assign({}, bf, { target: tgt });
     }
-    // Like catch-up: measured against the even pace and worked out again every day, live. Today's budget is the
-    // even pace minus what's still missing spread over the days left to the goal date, never under the minimum
-    // (then it takes longer). Going over today makes what's missing bigger, so tomorrow's budget drops.
+    // The buffer is only what you don't spend: while it's building, today's budget is the even pace (money you
+    // left unspent on earlier days isn't handed back, it's what the buffer is made of). It's never cut below the
+    // pace to build it faster; spending under the pace builds it.
     const isHol = ledger.isHoliday || (() => false);
     const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || L.typicalDaily(ledger);
-    const min = Math.max(0, L.num(bf.min));
-    const goalDate = bf.target && bf.target >= today ? bf.target : today;
     const limitFor = (date, raw, missing) => {
       if (isHol(date) || missing <= 0.004) return raw;
-      const n = Math.max(1, L.budgetDaysBetween(date, goalDate >= date ? goalDate : date, isHol));
-      return L.r2(Math.min(raw, Math.max(min, rate - missing / n)));
+      return L.r2(Math.min(raw, rate));
     };
     const t0 = L.daysInRange(ledger, today, today, today)[0];
     if (!t0) return null;
@@ -451,11 +448,10 @@
     // done tonight: then it's put aside, so tomorrow's budget is worked out without it
     const putTonight = missing <= 0.004 ? Math.max(0, L.r2(total - L.num(ledger.bufferMorning) - heldTonight())) : 0;
     // when it's done: at the goal date if the budget isn't stuck at the minimum, else how long the minimum takes
-    const perDay = Math.max(0, rate - Math.max(min, limit));
+    const perDay = Math.max(0, rate - limit);
     let eta = null, etaDays = null;
     if (missing <= 0.004) { eta = today; etaDays = 1; }
-    else if (limit > min + 0.004 && goalDate > today) { eta = goalDate; etaDays = L.diffDays(today, goalDate) + 1; }
-    else if (rate - min > 0.004) { const k = Math.ceil(missing / (rate - min) - 1e-9); etaDays = k + 1; eta = L.addDays(today, k); }
+    // (otherwise it depends on how much you leave unspent: no date)
     return {
       today: { raw, take: L.r2(raw - limit), limit, debtBefore: need, spent: t0.spent, holiday: hol },
       missing, eta, etaDays, rate, perDay, after: L.r2(rate), done: false,
@@ -542,9 +538,8 @@
     const held = L.num(ledger.bufferLeft), total = L.num(bf.total || bf.debt);
     if (modeOn() === 'buffer' && cp0 && cp0.auto) bu += `<div class="kv-note">Buffer ${bf.builtOn ? 'refills' : 'starts'} once you are caught up. <button class="link-btn" id="bfEdit">Change</button></div>`;
     if (modeOn() === 'buffer' && cp) {
-      const after = cp.eta ? cp.after : null; // back to the even pace (the buffer is put aside, not in it)
       bu += barHtml(bf.builtOn ? 'Refilling buffer' : 'Building buffer', Math.min(total, bufHaveLive()), total, 'orange') +
-        boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Done at', cp.eta ? `${dShort(cp.eta)}<span class="kv-sub">${days(cp.etaDays)}</span>` : 'never', cp.eta ? '' : 'bad'], after !== null ? ['After', `${money(after)}<span class="kv-sub">a day</span>`] : null]) +
+        boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Missing', `${money(Math.max(0, total - Math.min(total, bufHaveLive())))}<span class="kv-sub">spend under to fill</span>`]]) +
         `<button class="link-btn" id="bfEdit">Change</button>`;
     } else if (held > 0.004 || (modeOn() === 'buffer' && !(cp0 && cp0.auto))) {
       const lastIn = ((bf.holds || []).filter((h) => L.num(h.amount) > 0).slice(-1)[0] || {}).amount;
