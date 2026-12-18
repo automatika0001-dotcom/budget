@@ -404,6 +404,7 @@
       }
       return false;
     };
+    const monthOf = (d) => periodForS(d, payDay, shifts).start;
     const es = exps.filter(isInvE).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : createdAt(a) - createdAt(b)));
     const ps = incs.filter(isInvI).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : createdAt(a) - createdAt(b)));
     // Pooled, not one payout per order: all money put in against all payouts, whatever their dates. As long as
@@ -413,7 +414,7 @@
     let ei = 0;
     for (const pay of ps) {
       const P = num(pay.amount);
-      let left = P, lockedBack = 0;
+      let left = P, lockedBack = 0, kept = 0;
       const payLocked = lockedAt(pay.date);
       while (left > 0.004 && ei < es.length) {
         const e = es[ei];
@@ -422,13 +423,17 @@
         const amt = r2(Math.min(open, left));
         e.repaid = r2(e.repaid + amt); left = r2(left - amt);
         e.repaidBy.push({ inc: pay, amt });
+        // Netted only inside one budget month. Across months each side stays in its own month (the money put in
+        // is spent where it went out, the payout is money in where it came in), so a purchase made today never
+        // changes a month that is already over, and a payout never reaches back into an earlier month.
+        const apart = monthOf(e.date) !== monthOf(pay.date);
         if (lockedAt(e.date)) lockedBack = r2(lockedBack + amt);
         // A payout in a locked month already counted there in full: it can't also take spending off an open
         // month, so that part still counts as spent where it is (nothing counted twice).
-        else if (payLocked) e.lockedRepaid = r2(e.lockedRepaid + amt);
+        else if (payLocked || apart) { e.lockedRepaid = r2(e.lockedRepaid + amt); if (apart && !payLocked) kept = r2(kept + amt); }
       }
       pay.invest = true; pay.fullAmount = P; pay.paidBack = r2(P - left); pay.profit = r2(left);
-      pay.amount = r2(left + lockedBack);
+      pay.amount = r2(left + lockedBack + kept);
     }
     for (const e of es) if (!lockedAt(e.date)) e.amount = r2(e.fullAmount - e.repaid + e.lockedRepaid);
     return { exps: es, pays: ps };

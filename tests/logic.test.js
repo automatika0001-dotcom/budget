@@ -648,6 +648,16 @@ t('a month-end buffer top-up never makes the month overspent when more payments 
   const lg = L.buildLedger(st, '2026-11-18');
   near(lg.periods[0].leftover, 0, 'not overspent'); near(lg.current.carryIn, 0); near(lg.bufferLeft, 3.81, 'the buffer got what was really left');
 });
+t('an investment bought today never changes last month through a payout that came then', () => {
+  const st = { settings: { payDay: 17, monthlySaving: 0, startDate: '2026-10-17', statsFrom: '2026-10-17' }, adjustments: [], reserves: [],
+    incomes: [{ id: 's1', date: '2026-10-17', amount: 500, source: 'X', note: 'Darba alga' }, { id: 'p', date: '2026-11-09', amount: 16.88, source: 'STRIPE' },
+      { id: 's2', date: '2026-11-17', amount: 900, source: 'X', note: 'Darba alga' }],
+    expenses: [{ id: 'e', date: '2026-11-01', amount: 516.88, place: 'Shop' }, { id: 'a', date: '2026-11-17', amount: 16.88, place: 'ALIEXPRESS COM' }] };
+  const inv = { isInvestExp: (e) => /ALIEXPRESS/.test(e.place), isInvestInc: (i) => /STRIPE/.test(i.source) };
+  const lg = L.buildLedger(st, '2026-11-18', inv);
+  near(lg.periods[0].leftover, 0, 'last month keeps its payout'); near(lg.current.carryIn, 0, 'nothing carried');
+  near(lg.current.leftover, 883.12, 'the purchase is money out this month');
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----
