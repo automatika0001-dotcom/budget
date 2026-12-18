@@ -641,6 +641,13 @@ t('a rebalance in a month where the buffer took money keeps exactly the amount y
   near(L.buildLedger(st, '2026-10-25').current.leftover, 600, 'left is what you typed');
   near(L.buildLedger(st, '2026-10-28').current.leftover, 600, 'and stays so on later days');
 });
+t('a month-end buffer top-up never makes the month overspent when more payments for that day turn up later', () => {
+  const st = { settings: { payDay: 17, monthlySaving: 0, startDate: '2026-10-17', statsFrom: '2026-10-17', buffer: { holds: [{ date: '2026-11-16', amount: 19.81, end: true }] } },
+    adjustments: [], reserves: [], incomes: [{ id: 's1', date: '2026-10-17', amount: 600, source: 'X', note: 'Darba alga' }, { id: 's2', date: '2026-11-17', amount: 900, source: 'X', note: 'Darba alga' }],
+    expenses: [{ id: 'e', date: '2026-11-01', amount: 580.19, place: 'Shop' }, { id: 'f', date: '2026-11-16', amount: 16, place: 'Late' }] };
+  const lg = L.buildLedger(st, '2026-11-18');
+  near(lg.periods[0].leftover, 0, 'not overspent'); near(lg.current.carryIn, 0); near(lg.bufferLeft, 3.81, 'the buffer got what was really left');
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

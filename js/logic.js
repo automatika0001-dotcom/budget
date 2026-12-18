@@ -553,7 +553,10 @@
       before += spent;
       eff += buf;
       // put aside once the day is done (a buffer half built when its month ends)
-      const endIn = bufHoldsEnd[d] || 0;
+      // (never more than the day left over: payments that turn up later for that day can't make the month
+      // overspent because of it, the buffer just gets less)
+      let endIn = bufHoldsEnd[d] || 0;
+      if (endIn > 0) endIn = r2(Math.min(endIn, Math.max(0, eff - before)));
       if (endIn) { eff -= endIn; bufLeft = r2(bufLeft + endIn); const o = out[out.length - 1]; o.bufIn = r2(o.bufIn + endIn); o.bufEnd = r2(endIn); o.bufLeft = bufLeft; }
       if (!holiday) budgetLeft--;
     }
