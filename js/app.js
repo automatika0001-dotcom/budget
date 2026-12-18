@@ -2106,7 +2106,6 @@
       <div class="field"><label>Statistics start date</label><input id="stStats" type="date" value="${s.statsFrom || s.startDate || today}"><div class="hint">Days before this don't count in any graph or average.</div></div>
       <div class="field"><label>Opening carry, ${SYM} (negative = debt to make up)</label><input id="stCarry" inputmode="decimal" value="${s.openingCarry || 0}"></div>
       ${overspendSettingsHtml()}
-      <div class="field"><label>Skin</label><select id="stSkin">${(window.Skins ? window.Skins.list : [{ id: 'default', name: 'Default' }]).map((k) => `<option value="${k.id}" ${window.Skins && window.Skins.get() === k.id ? 'selected' : ''}>${k.name}</option>`).join('')}</select><div class="hint">Kept on this phone. Liquid glass plays a one-hour nature film behind the app (needs internet).</div></div>
       <div class="field"><label>Currency</label><select id="stCur"><option value="EUR" ${s.currency === 'USD' ? '' : 'selected'}>Euro (€)</option><option value="USD" ${s.currency === 'USD' ? 'selected' : ''}>US dollar ($)</option></select></div>
 
       <h3 style="margin-top:22px">Backup</h3>
@@ -2151,7 +2150,6 @@
       $('#stStats', b).onchange = (e) => { s.statsFrom = e.target.value || s.startDate; save(); render(); };
       $('#stCarry', b).onchange = (e) => { s.openingCarry = L.num(e.target.value); save(); render(); };
       bindOverspendSettings(b);
-      $('#stSkin', b).onchange = (e) => { if (window.Skins) window.Skins.set(e.target.value); };
       $('#stCur', b).onchange = (e) => { s.currency = e.target.value; setCurrency(); save(); render(); openSettings(); };
       $('#bkUrl', b).onchange = readBridge; $('#bkTok', b).onchange = readBridge;
       $('#bpPass', b).onchange = () => { readBridge(); setTimeout(() => runBackup(true), 200); };

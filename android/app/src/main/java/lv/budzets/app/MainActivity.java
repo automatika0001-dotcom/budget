@@ -58,7 +58,7 @@ public class MainActivity extends Activity {
         s.setDatabaseEnabled(true);
         s.setCacheMode(WebSettings.LOAD_DEFAULT);
         s.setAllowFileAccess(false);
-        s.setMediaPlaybackRequiresUserGesture(false); // the Liquid glass skin plays a muted nature film behind the app
+        s.setMediaPlaybackRequiresUserGesture(true);
 
         web.addJavascriptInterface(new Bridge(), "AndroidBridge");
 
