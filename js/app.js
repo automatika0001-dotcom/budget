@@ -432,10 +432,11 @@
       else bf = Object.assign({}, bf, { target: tgt });
     }
     // Like catch-up: measured against the even pace and worked out again every day, live. Today's budget is the
-    // even pace minus what's still missing spread over the days left to the goal date. Going over today makes what's missing bigger, so tomorrow's budget drops.
+    // even pace minus what's still missing spread over the days left to the goal date, never under the daily
+    // budget you set (then it takes longer). Going over today makes what's missing bigger, so tomorrow's budget drops.
     const isHol = ledger.isHoliday || (() => false);
     const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || L.typicalDaily(ledger);
-    const min = 0; // no separate minimum: the days (or the daily budget) you set decide it
+    const min = Math.max(0, L.num(bf.budget)); // the daily budget you set while building: never under it (then it takes longer)
     const goalDate = bf.target && bf.target >= today ? bf.target : today;
     const limitFor = (date, raw, missing) => {
       if (isHol(date) || missing <= 0.004) return raw;
@@ -1506,11 +1507,19 @@
     }
     days = days.map(realDay); // over / under against the limit each day really had (catch-up included)
     const st = L.overUnderStats(days.filter((d) => d.date <= today));
-    // Daily budget over time: the budget each day really had (catch-up and buffer included), up to today,
-    // with what was spent that day. Holidays have no budget and are left out.
-    const limDays = days.filter((d) => d && d.date <= today && d.date >= ledger.statsFrom && !d.holiday);
+    // Daily budget over time: the budget each day really had (catch-up and buffer included), with what was spent
+    // that day. Month view: the last 30 days (up to today, or the shown month's end), a line where a month starts.
+    // Holidays have no budget and are left out.
+    let limSrc = days;
+    if (ui.statsMode === 'month') {
+      const e30 = to < today ? to : today, s30 = L.addDays(e30, -29);
+      limSrc = L.daysInRange(ledger, s30 > ledger.statsFrom ? s30 : ledger.statsFrom, e30, today).map(realDay);
+    }
+    const limDays = limSrc.filter((d) => d && d.date <= today && d.date >= ledger.statsFrom && !d.holiday);
+    const monthStarts = new Set(ledger.periods.map((p) => p.start));
+    const limMarks = limDays.map((d, i) => (i > 0 && monthStarts.has(d.date) ? i : -1)).filter((i) => i > 0);
     const limVals = limDays.map((d) => L.r2(d.allow || 0));
-    const limHtml = limDays.length ? `<div class="card"><h2>Daily budget over time</h2><div class="chart-box"><canvas id="c5"></canvas></div>
+    const limHtml = limDays.length ? `<div class="card"><h2>Daily budget over time${ui.statsMode === 'month' ? ' <span class="muted small">last 30 days</span>' : ''}</h2><div class="chart-box"><canvas id="c5"></canvas></div>
         ${boxesHtml([['Average', money(L.r2(limVals.reduce((a, x) => a + x, 0) / limVals.length))], ['Lowest', money(Math.min(...limVals))], ['Highest', money(Math.max(...limVals))]])}</div>` : '';
     const statExp = fixedOn() ? state.expenses : state.expenses.filter((e) => !isFixedE(e));
     const places = L.topPlaces(statExp, from > ledger.statsFrom ? from : ledger.statsFrom, to, state.settings.aliases, 0.01, window.Industry.brandKey);
@@ -1587,7 +1596,19 @@
           { type: 'line', label: 'Daily budget', data: limVals, borderColor: css('--bad'), backgroundColor: css('--bad'), pointRadius: lastDot, borderWidth: 2, stepped: 'middle', order: 0 },
           { type: 'bar', label: 'Spent', data: limDays.map((d) => L.r2(d.spent || 0)), backgroundColor: limDays.map((d) => (d.buf > 0.004 ? '#ffa94d' : d.spent > (d.allow || 0) + 0.004 ? css('--accent') : css('--accent-fill'))), borderRadius: 3, maxBarThickness: 18, order: 1 }
         ] },
-        options: o5
+        options: o5,
+        // a dashed line where a new budget month starts
+        plugins: [{ id: 'monthLines', afterDatasetsDraw(ch) {
+          const x = ch.scales.x, a = ch.chartArea, c = ch.ctx;
+          if (!x || !a) return;
+          c.save(); c.strokeStyle = css('--muted'); c.fillStyle = css('--muted'); c.setLineDash([4, 4]); c.lineWidth = 1; c.font = '10px system-ui, sans-serif';
+          for (const i of limMarks) {
+            const px = (x.getPixelForValue(i - 1) + x.getPixelForValue(i)) / 2;
+            c.beginPath(); c.moveTo(px, a.top); c.lineTo(px, a.bottom); c.stroke();
+            c.fillText(dShort(limDays[i].date), px + 3, a.top + 10);
+          }
+          c.restore();
+        } }]
       });
     }
 
