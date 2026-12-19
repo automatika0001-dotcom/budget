@@ -2851,7 +2851,7 @@
     const host = (() => { try { return new URL(bridgeUrl()).host; } catch (e) { return ''; } })();
     return `<h3 style="margin-top:22px">Find my phone</h3>
       ${boxesHtml([['Status', st.ready ? 'Ready' : 'Not set up', st.ready ? '' : 'bad'], ['Stop button', st.notifications ? 'Allowed' : 'Notifications off', st.notifications ? '' : 'bad']])}
-      <div class="small muted" style="margin-top:6px">Open find.brokastis.one (or ${esc(host)}/find), type your PIN, tap Start.</div>
+      <div class="small muted" style="margin-top:6px">Open ${esc(host)}/find, type your PIN, tap Start.</div>
       ${st.ringing ? '<button class="btn primary block" id="fdStop" style="margin-top:8px">Stop ringing</button>' : ''}`;
   }
   function bindLiveSettings(b) {
