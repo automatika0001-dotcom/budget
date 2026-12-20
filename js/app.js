@@ -1808,7 +1808,7 @@
     const thisMonth = per ? Math.max(0, L.r2(acc.interest - at(L.addDays(per.start, -1) < today ? per.start : today))) : 0;
     const byPay = per ? Math.max(0, L.r2(at(per.next) - acc.interest)) : 0;
     const ints = boxesHtml([['Interest so far', money(acc.interest), 'good'], ['This month', money(thisMonth), 'good'], [`By ${per ? dShort(per.next) : 'pay day'}`, `+${money(byPay)}`, 'good']]) +
-      '<div class="small muted" style="margin:-2px 0 6px">After tax. Each day counts once it's over, the day money lands included.</div>';
+      '<div class="small muted" style="margin:-2px 0 6px">After tax. Each day counts once it is over, the day money lands included.</div>';
     return bar + legend + ints + cmp + '<div style="height:8px"></div>';
   }
 
