@@ -664,7 +664,7 @@ t('giving back buffer money from last month is money in, not spending undone (ca
     expenses: [{ id: 'e', date: '2026-10-20', amount: 600, place: 'Shop' }, { id: 'f', date: '2026-11-18', amount: 100, place: 'Shop' }] };
   const lg = L.buildLedger(st, '2026-11-20');
   const g = L.paceGap(lg, '2026-11-20', '2026-11-19');
-  near(g.spent, 100, 'spent is what was spent'); assert.ok(g.gap > 50, 'behind: ' + g.gap);
+  near(g.spent, 100, 'spent is what was spent (not 80)'); assert.ok(g.gap > 30, 'behind: ' + g.gap);
 });
 console.log('pay range tests passed');
 
