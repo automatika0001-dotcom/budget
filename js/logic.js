@@ -812,6 +812,7 @@
   // Up to 5 accounts. Money gets in by payments marked as a transfer to that account (e.savingsAcc) plus an
   // optional opening balance; it grows daily by the account's yield (APY, %, compounded daily), the yield in force
   // on each day (acc.yields: [{ date, apy }], the latest on or before that day).
+  var DEFAULT_INTEREST_TAX = 25.5;
   function savingsAccounts(state, today) {
     const accs = ((state.settings && state.settings.savingsAccounts) || []).slice(0, 5), out = [];
     let interest = 0, balance = 0;
@@ -829,8 +830,12 @@
           if (d < today) { const g = bal * (Math.pow(1 + apyOn(d) / 100, 1 / 365) - 1); bal += g; int += g; }
         }
       }
-      out.push({ id: a.id, name: a.name, apy: apyOn(today), deposited: r2(dep), interest: r2(int), balance: r2(bal) });
-      interest += int; balance += bal;
+      // tax taken when the interest is paid out or withdrawn (Latvia: 25.5% on interest), so only what's left
+      // after it counts toward the goal
+      const tax = a.tax === undefined || a.tax === null || a.tax === '' ? DEFAULT_INTEREST_TAX : num(a.tax);
+      const net = int * (1 - tax / 100);
+      out.push({ id: a.id, name: a.name, apy: apyOn(today), tax, deposited: r2(dep), gross: r2(int), taxOwed: r2(int - net), interest: r2(net), balance: r2(dep + net) });
+      interest += net; balance += dep + net;
     }
     return { accounts: out, interest: r2(interest), balance: r2(balance) };
   }
@@ -846,7 +851,9 @@
     if (goal <= 0) return { saved, goal, pct, remaining: 0, none: true };
     if (remaining <= 0) return { saved, goal, pct: 1, remaining: 0, reached: true };
     // the accounts keep earning: money in them (and new savings, when you have accounts) grows by their yield
-    const bal = acc ? num(acc.balance) : 0, apy = bal > 0 ? acc.accounts.reduce((x, a) => x + a.balance * a.apy, 0) / bal : acc && acc.accounts.length ? acc.accounts.reduce((x, a) => x + a.apy, 0) / acc.accounts.length : 0;
+    // (after tax: each account's yield less its tax)
+    const netApy = (a) => a.apy * (1 - num(a.tax) / 100);
+    const bal = acc ? num(acc.balance) : 0, apy = bal > 0 ? acc.accounts.reduce((x, a) => x + a.balance * netApy(a), 0) / bal : acc && acc.accounts.length ? acc.accounts.reduce((x, a) => x + netApy(a), 0) / acc.accounts.length : 0;
     const mr = Math.pow(1 + apy / 100, 1 / 12) - 1;
     if ((S <= 0 && !(bal > 0 && mr > 0)) || !ledger.current) return { saved, goal, pct, remaining, never: true, interest };
     let months = 0;

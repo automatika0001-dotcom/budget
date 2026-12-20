@@ -1698,7 +1698,7 @@
       </div>
       <div class="card"><h2>Savings accounts</h2>
         ${savingsSplitHtml(g, acc)}
-        ${acc.accounts.length ? acc.accounts.map((a) => `<div class="row tap" data-sacc="${a.id}"><span>${esc(a.name)} <span class="muted small">${a.apy}% a year</span></span><span class="num">${money(a.balance)}${a.interest > 0.004 ? ` <span class="good small">+${money(a.interest)}</span>` : ''}</span></div>`).join('') : '<div class="small muted">Add up to 5 accounts with a yield. Their interest counts toward your goal.</div>'}
+        ${acc.accounts.length ? acc.accounts.map((a) => `<div class="row tap" data-sacc="${a.id}"><span>${esc(a.name)} <span class="muted small">${a.apy}% a year, ${a.tax}% tax</span></span><span class="num">${money(a.balance)}${a.interest > 0.004 ? ` <span class="good small">+${money(a.interest)}</span>` : ''}</span></div>`).join('') : '<div class="small muted">Add up to 5 accounts with a yield. Their interest counts toward your goal.</div>'}
         ${acc.accounts.length < 5 ? '<button class="link-btn" id="saAdd">+ Add account</button>' : ''}
       </div>
       ${per ? `<div class="card"><h2>This month (live)</h2>
@@ -1741,9 +1741,13 @@
     const isNew = !a, info = a ? (L.savingsAccounts(state, today).accounts.find((x) => x.id === id) || {}) : {};
     const curApy = a ? info.apy : '';
     openSheet(`<h3>${isNew ? 'New savings account' : esc(a.name)}</h3>
-      ${a ? boxesHtml([['Balance', money(info.balance || 0)], ['Put in', money(info.deposited || 0)], ['Interest', money(info.interest || 0), 'good']]) : ''}
+      ${a ? boxesHtml([['After tax', money(info.balance || 0)], ['Put in', money(info.deposited || 0)], ['Interest', `${money(info.interest || 0)}<span class="kv-sub">${money(info.gross || 0)} less ${money(info.taxOwed || 0)} tax</span>`, 'good']]) : ''}
       <div class="field"><label>Name</label><input id="saName" value="${a ? esc(a.name) : ''}" placeholder="e.g. Revolut savings"></div>
-      <div class="field"><label>Yield, % a year</label><input id="saApy" class="num" inputmode="decimal" value="${curApy}"><div class="hint">${a ? 'A new yield counts from today; days before keep the old one.' : 'Compounded daily.'}</div></div>
+      <div class="field-row">
+        <div class="field"><label>Yield, % a year</label><input id="saApy" class="num" inputmode="decimal" value="${curApy}"></div>
+        <div class="field"><label>Tax on interest, %</label><input id="saTax" class="num" inputmode="decimal" value="${a && a.tax !== undefined ? a.tax : 25.5}"></div>
+      </div>
+      <div class="hint">${a ? 'A new yield counts from today; days before keep the old one.' : 'Compounded daily.'} Tax: Latvia takes 25.5% of interest; only what's left counts toward your goal.</div>
       <div class="field-row">
         <div class="field"><label>Already in it, ${SYM}</label><input id="saOpen" class="num" inputmode="decimal" value="${a && a.opening ? a.opening : ''}"></div>
         <div class="field"><label>Since</label><input id="saDate" type="date" value="${(a && a.openDate) || today}"></div>
@@ -1758,7 +1762,7 @@
         rec.yields = (rec.yields || []).filter((y) => y.date !== today);
         const last = rec.yields.slice().sort((x, y) => (x.date < y.date ? -1 : 1)).pop();
         if (!last || Math.abs(L.num(last.apy) - apy) > 0.0001) rec.yields.push({ date: isNew ? ($('#saDate', b).value || today) : today, apy });
-        rec.apy = apy;
+        rec.apy = apy; rec.tax = Math.max(0, Math.min(100, L.num($('#saTax', b).value)));
         rec.opening = L.r2(L.num($('#saOpen', b).value)); rec.openDate = $('#saDate', b).value || today;
         if (isNew) list.push(rec);
         save(); closeSheet(); render(); toast(isNew ? 'Account added' : 'Saved');
@@ -1794,7 +1798,7 @@
       cmp = `<div class="small muted" style="margin-top:10px">Goal date</div>
         <div class="mbar"><div class="mbar-top"><span>With yields</span><span class="num">${wD ? dShort(wD) + ' ' + wD.slice(0, 4) : 'never'}</span></div><div class="mbar-track"><div class="mbar-fill" style="width:${w.toFixed(1)}%;background:var(--good)"></div></div></div>
         <div class="mbar"><div class="mbar-top"><span>Without</span><span class="num">${oD ? dShort(oD) + ' ' + oD.slice(0, 4) : 'never'}</span></div><div class="mbar-track"><div class="mbar-fill" style="width:100%;background:var(--muted)"></div></div></div>
-        ${boxesHtml([['Interest so far', money(acc.interest), 'good'], ['Sooner by', sooner > 0 ? `${sooner}<span class="kv-sub">month${sooner === 1 ? '' : 's'}</span>` : '0', sooner > 0 ? 'good' : '']])}`;
+        ${boxesHtml([['Interest after tax', money(acc.interest), 'good'], ['Sooner by', sooner > 0 ? `${sooner}<span class="kv-sub">month${sooner === 1 ? '' : 's'}</span>` : '0', sooner > 0 ? 'good' : '']])}`;
     }
     return bar + legend + cmp + '<div style="height:8px"></div>';
   }

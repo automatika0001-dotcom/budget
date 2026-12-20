@@ -675,7 +675,7 @@ t('savings accounts: transfers are not spending, they earn their yield (changed 
   near(lg.current.spent, 50, 'the transfer is not spending');
   const acc = L.savingsAccounts(st, '2027-01-17');
   const want = 1000 * Math.pow(1.02, 181 / 365) * Math.pow(1.04, 184 / 365);
-  near(acc.balance, want, 'two yields', 0.05); assert.ok(acc.interest > 29 && acc.interest < 31);
+  near(acc.accounts[0].gross, want - 1000, 'two yields', 0.05); near(acc.accounts[0].interest, (want - 1000) * 0.745, 'after 25.5% tax', 0.05);
   const g = L.projectGoal(lg, st.settings, L.savingsAccounts(st, '2026-01-25'));
   assert.ok(g.interest > 0 && g.saved > lg.savedTotal);
 });
