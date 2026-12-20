@@ -207,6 +207,15 @@
       else bf.target = null; // still missing: the new month gets a new goal date
       save(); ledger = L.buildLedger(state, today, opts);
     }
+    // Behind the even pace by more than the buffer holds (by this morning): the buffer is used up. What it holds
+    // goes back into this month's money from today, and catch-up pays back the rest (see bufBehind).
+    if (bf && bf.on && ledger.current && L.num(ledger.bufferMorning) > 0.004) {
+      const held = L.num(ledger.bufferMorning), ahead = -L.r2(L.paceGap(ledger, today, L.addDays(today, -1)).gap);
+      if (held + ahead < -0.004) {
+        bf.holds = (bf.holds || []).concat([{ date: today, amount: -L.r2(held) }]);
+        save(); ledger = L.buildLedger(state, today, opts);
+      }
+    }
     // A finished month is locked 3 days after it ends (late bank bookings): its results never change again.
     const locks = L.monthsToLock(ledger, today, 3);
     if (locks.length) {
