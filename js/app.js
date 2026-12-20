@@ -1798,9 +1798,15 @@
       cmp = `<div class="small muted" style="margin-top:10px">Goal date</div>
         <div class="mbar"><div class="mbar-top"><span>With yields</span><span class="num">${wD ? dShort(wD) + ' ' + wD.slice(0, 4) : 'never'}</span></div><div class="mbar-track"><div class="mbar-fill" style="width:${w.toFixed(1)}%;background:var(--good)"></div></div></div>
         <div class="mbar"><div class="mbar-top"><span>Without</span><span class="num">${oD ? dShort(oD) + ' ' + oD.slice(0, 4) : 'never'}</span></div><div class="mbar-track"><div class="mbar-fill" style="width:100%;background:var(--muted)"></div></div></div>
-        ${boxesHtml([['Interest after tax', money(acc.interest), 'good'], ['Sooner by', sooner > 0 ? `${sooner}<span class="kv-sub">month${sooner === 1 ? '' : 's'}</span>` : '0', sooner > 0 ? 'good' : '']])}`;
+        ${boxesHtml([['Sooner by', sooner > 0 ? `${sooner}<span class="kv-sub">month${sooner === 1 ? '' : 's'}</span>` : '0', sooner > 0 ? 'good' : '']])}`;
     }
-    return bar + legend + cmp + '<div style="height:8px"></div>';
+    // interest after tax: so far, this budget month, and what it will add by next pay day (no new transfers)
+    const per = ledger.current, at = (d) => L.savingsAccounts(state, d).interest;
+    const thisMonth = per ? Math.max(0, L.r2(acc.interest - at(L.addDays(per.start, -1) < today ? per.start : today))) : 0;
+    const byPay = per ? Math.max(0, L.r2(at(per.next) - acc.interest)) : 0;
+    const ints = boxesHtml([['Interest so far', money(acc.interest), 'good'], ['This month', money(thisMonth), 'good'], [`By ${per ? dShort(per.next) : 'pay day'}`, `+${money(byPay)}`, 'good']]) +
+      '<div class="small muted" style="margin:-2px 0 6px">After tax. Interest starts the day after money lands.</div>';
+    return bar + legend + ints + cmp + '<div style="height:8px"></div>';
   }
 
   // Correct a past month's saved amount (only the savings record; the month's spending stays as it was).
