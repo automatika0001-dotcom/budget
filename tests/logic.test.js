@@ -668,7 +668,7 @@ t('giving back buffer money from last month is money in, not spending undone (ca
 });
 t('savings accounts: transfers are not spending, they earn their yield (changed yields count from their day) and count toward the goal', () => {
   const st = { settings: { payDay: 17, monthlySaving: 100, goal: 5000, startDate: '2026-01-17', statsFrom: '2026-01-17',
-    savingsAccounts: [{ id: 'a', name: 'Bank', apy: 4, yields: [{ date: '2026-01-17', apy: 2 }, { date: '2026-07-17', apy: 4 }] }] },
+    savingsAccounts: [{ id: 'a', name: 'Bank', apy: 4, rule: 'daily', yields: [{ date: '2026-01-17', apy: 2 }, { date: '2026-07-17', apy: 4 }] }] },
     adjustments: [], reserves: [], incomes: [{ id: 's', date: '2026-01-17', amount: 1000, source: 'X', note: 'Darba alga' }],
     expenses: [{ id: 't', date: '2026-01-17', amount: 1000, place: 'To savings', savingsAcc: 'a' }, { id: 'e', date: '2026-01-20', amount: 50, place: 'Shop' }] };
   const lg = L.buildLedger(st, '2026-01-25');
@@ -678,6 +678,15 @@ t('savings accounts: transfers are not spending, they earn their yield (changed 
   near(acc.accounts[0].gross, want - 1000, 'two yields', 0.05); near(acc.accounts[0].interest, (want - 1000) * 0.745, 'after 25.5% tax', 0.05);
   const g = L.projectGoal(lg, st.settings, L.savingsAccounts(st, '2026-01-25'));
   assert.ok(g.interest > 0 && g.saved > lg.savedTotal);
+});
+t('savings account paid on the month\'s average balance (Citadele): many transfers a month, 30/360, credited at month end after tax', () => {
+  const st = { settings: { savingsAccounts: [{ id: 'a', name: 'C', apy: 3, tax: 25.5, yields: [{ date: '2026-01-01', apy: 3 }] }] },
+    expenses: [{ id: '1', date: '2026-01-01', amount: 1000, savingsAcc: 'a' }, { id: '2', date: '2026-01-16', amount: 600, savingsAcc: 'a' }, { id: '3', date: '2026-01-31', amount: 310, savingsAcc: 'a' }] };
+  const avg = (15 * 1000 + 15 * 1600 + 1910) / 31, gross = avg * 0.03 / 12;
+  const jan = L.savingsAccounts(st, '2026-02-01').accounts[0];
+  near(jan.gross, gross, 'January on its average balance', 0.01); near(jan.credited, gross * 0.745, 'credited after tax', 0.01);
+  const feb = L.savingsAccounts(st, '2026-03-01').accounts[0];
+  near(feb.credited - jan.credited, (1910 + gross * 0.745) * 0.03 / 12 * 0.745, 'February earns on January\'s interest too', 0.01);
 });
 console.log('pay range tests passed');
 

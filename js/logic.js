@@ -823,18 +823,29 @@
       if (num(a.opening) > 0 && a.openDate) ins[a.openDate] = num(a.opening);
       for (const e of state.expenses || []) if (e && !e.ignored && e.savingsAcc === a.id && e.date && e.date <= today) ins[e.date] = (ins[e.date] || 0) + num(e.amount);
       const days = Object.keys(ins).sort();
-      let bal = 0, dep = 0, int = 0;
+      // Two ways a bank pays:
+      //  monthavg (Citadele savings): interest on the calendar month's average balance, 30/360 (so a month earns
+      //    average x yield / 12), credited into the account at the month's end after tax; then it earns too.
+      //    Any number of transfers in a month just change that month's daily balances.
+      //  daily: compounded every day.
+      // "so far" counts finished days (today isn't over); this month's interest not credited yet is included.
+      const rule = a.rule || 'monthavg';
+      const tax = a.tax === undefined || a.tax === null || a.tax === '' ? DEFAULT_INTEREST_TAX : num(a.tax);
+      let bal = 0, dep = 0, int = 0, credited = 0, accrued = 0;
       if (days.length) {
         for (let d = days[0]; d <= today; d = addDays(d, 1)) {
           if (ins[d]) { bal += ins[d]; dep += ins[d]; }
-          if (d < today) { const g = bal * (Math.pow(1 + apyOn(d) / 100, 1 / 365) - 1); bal += g; int += g; }
+          if (d >= today) break;
+          if (rule === 'daily') { const g = bal * (Math.pow(1 + apyOn(d) / 100, 1 / 365) - 1); bal += g; int += g; continue; }
+          const dt = parse(d), dim = daysInMonth(dt.getUTCFullYear(), dt.getUTCMonth());
+          accrued += (bal * apyOn(d) / 100 / 12) / dim; // this day's share of the month's average
+          if (dt.getUTCDate() === dim) { const net = accrued * (1 - tax / 100); bal += net; credited += net; int += accrued; accrued = 0; }
         }
+        if (rule !== 'daily') int += accrued; // this month so far, not credited yet
       }
-      // tax taken when the interest is paid out or withdrawn (Latvia: 25.5% on interest), so only what's left
-      // after it counts toward the goal
-      const tax = a.tax === undefined || a.tax === null || a.tax === '' ? DEFAULT_INTEREST_TAX : num(a.tax);
+      // tax taken when the interest is paid out (Latvia: 25.5% on interest): only what's left counts
       const net = int * (1 - tax / 100);
-      out.push({ id: a.id, name: a.name, apy: apyOn(today), tax, deposited: r2(dep), gross: r2(int), taxOwed: r2(int - net), interest: r2(net), balance: r2(dep + net) });
+      out.push({ id: a.id, name: a.name, rule, apy: apyOn(today), tax, deposited: r2(dep), gross: r2(int), taxOwed: r2(int - net), interest: r2(net), credited: r2(credited), balance: r2(dep + net) });
       interest += net; balance += dep + net;
     }
     return { accounts: out, interest: r2(interest), balance: r2(balance) };

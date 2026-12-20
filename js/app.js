@@ -1747,7 +1747,10 @@
         <div class="field"><label>Yield, % a year</label><input id="saApy" class="num" inputmode="decimal" value="${curApy}"></div>
         <div class="field"><label>Tax on interest, %</label><input id="saTax" class="num" inputmode="decimal" value="${a && a.tax !== undefined ? a.tax : 25.5}"></div>
       </div>
-      <div class="hint">${a ? 'A new yield counts from today; days before keep the old one.' : 'Compounded daily.'} Tax: Latvia takes 25.5% of interest; only what's left counts toward your goal.</div>
+      <div class="field"><label>How interest is paid</label><select id="saRule">
+        <option value="monthavg" ${!a || (a.rule || 'monthavg') === 'monthavg' ? 'selected' : ''}>Monthly, on the month's average balance (Citadele)</option>
+        <option value="daily" ${a && a.rule === 'daily' ? 'selected' : ''}>Daily, compounded every day</option></select></div>
+      <div class="hint">${a ? 'A new yield counts from today; days before keep the old one.' : ''} Tax: Latvia takes 25.5% of interest; only what's left counts toward your goal.</div>
       <div class="field-row">
         <div class="field"><label>Already in it, ${SYM}</label><input id="saOpen" class="num" inputmode="decimal" value="${a && a.opening ? a.opening : ''}"></div>
         <div class="field"><label>Since</label><input id="saDate" type="date" value="${(a && a.openDate) || today}"></div>
@@ -1762,7 +1765,7 @@
         rec.yields = (rec.yields || []).filter((y) => y.date !== today);
         const last = rec.yields.slice().sort((x, y) => (x.date < y.date ? -1 : 1)).pop();
         if (!last || Math.abs(L.num(last.apy) - apy) > 0.0001) rec.yields.push({ date: isNew ? ($('#saDate', b).value || today) : today, apy });
-        rec.apy = apy; rec.tax = Math.max(0, Math.min(100, L.num($('#saTax', b).value)));
+        rec.rule = $('#saRule', b).value; rec.apy = apy; rec.tax = Math.max(0, Math.min(100, L.num($('#saTax', b).value)));
         rec.opening = L.r2(L.num($('#saOpen', b).value)); rec.openDate = $('#saDate', b).value || today;
         if (isNew) list.push(rec);
         save(); closeSheet(); render(); toast(isNew ? 'Account added' : 'Saved');
