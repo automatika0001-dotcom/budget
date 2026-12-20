@@ -200,7 +200,8 @@
     const lateMove = makeLateMover(closed, payDay, today, shifts);
     const incomesB = (state.incomes || []).filter((i) => !i.ignored)
       .map((i) => lateMove(Object.assign({}, i, { bdate: budgetDateOf(i, payDay) }), 'i', 'bdate'));
-    const allExp = (state.expenses || []).filter((e) => !e.ignored).map((e) => lateMove(Object.assign({}, e), 'e', 'date'));
+    // (a transfer into a savings account is your saving moving, not spending)
+    const allExp = (state.expenses || []).filter((e) => !e.ignored && !e.savingsAcc).map((e) => lateMove(Object.assign({}, e), 'e', 'date'));
     // Short-term investments: money put in counts as spending until a payout from the chosen sources pays it
     // back. Then the paid-back part stops counting as spending, and only the profit counts as income.
     const invest = applyInvestments(allExp, incomesB, (opts && opts.isInvestExp) || (() => false), (opts && opts.isInvestInc) || (() => false), closed, payDay, today, shifts);
@@ -807,19 +808,56 @@
     };
   }
 
-  function projectGoal(ledger, settings) {
+  // ---------- Savings accounts with a yield ----------
+  // Up to 5 accounts. Money gets in by payments marked as a transfer to that account (e.savingsAcc) plus an
+  // optional opening balance; it grows daily by the account's yield (APY, %, compounded daily), the yield in force
+  // on each day (acc.yields: [{ date, apy }], the latest on or before that day).
+  function savingsAccounts(state, today) {
+    const accs = ((state.settings && state.settings.savingsAccounts) || []).slice(0, 5), out = [];
+    let interest = 0, balance = 0;
+    for (const a of accs) {
+      const ys = (a.yields || []).filter((y) => y && y.date).slice().sort((x, y) => (x.date < y.date ? -1 : 1));
+      const apyOn = (d) => { let v = ys.length ? num(ys[0].apy) : num(a.apy); for (const y of ys) if (y.date <= d) v = num(y.apy); return v; };
+      const ins = {};
+      if (num(a.opening) > 0 && a.openDate) ins[a.openDate] = num(a.opening);
+      for (const e of state.expenses || []) if (e && !e.ignored && e.savingsAcc === a.id && e.date && e.date <= today) ins[e.date] = (ins[e.date] || 0) + num(e.amount);
+      const days = Object.keys(ins).sort();
+      let bal = 0, dep = 0, int = 0;
+      if (days.length) {
+        for (let d = days[0]; d <= today; d = addDays(d, 1)) {
+          if (ins[d]) { bal += ins[d]; dep += ins[d]; }
+          if (d < today) { const g = bal * (Math.pow(1 + apyOn(d) / 100, 1 / 365) - 1); bal += g; int += g; }
+        }
+      }
+      out.push({ id: a.id, name: a.name, apy: apyOn(today), deposited: r2(dep), interest: r2(int), balance: r2(bal) });
+      interest += int; balance += bal;
+    }
+    return { accounts: out, interest: r2(interest), balance: r2(balance) };
+  }
+
+  function projectGoal(ledger, settings, acc) {
     const goal = num(settings.goal);
     const S = num(settings.monthlySaving);
-    const saved = ledger.savedTotal;
+    // what's saved plus the interest the savings accounts earned
+    const interest = acc ? num(acc.interest) : 0;
+    const saved = r2(ledger.savedTotal + interest);
     const pct = goal > 0 ? Math.min(1, Math.max(0, saved / goal)) : 0;
     const remaining = r2(goal - saved);
     if (goal <= 0) return { saved, goal, pct, remaining: 0, none: true };
     if (remaining <= 0) return { saved, goal, pct: 1, remaining: 0, reached: true };
-    if (S <= 0 || !ledger.current) return { saved, goal, pct, remaining, never: true };
-    const months = Math.ceil(remaining / S - 1e-9);
+    // the accounts keep earning: money in them (and new savings, when you have accounts) grows by their yield
+    const bal = acc ? num(acc.balance) : 0, apy = bal > 0 ? acc.accounts.reduce((x, a) => x + a.balance * a.apy, 0) / bal : acc && acc.accounts.length ? acc.accounts.reduce((x, a) => x + a.apy, 0) / acc.accounts.length : 0;
+    const mr = Math.pow(1 + apy / 100, 1 / 12) - 1;
+    if ((S <= 0 && !(bal > 0 && mr > 0)) || !ledger.current) return { saved, goal, pct, remaining, never: true, interest };
+    let months = 0;
+    if (mr > 0 && acc && acc.accounts.length) {
+      let tot = saved, inAcc = bal;
+      while (tot < goal - 0.004 && months < 1200) { const g = inAcc * mr; inAcc += g + S; tot += g + S; months++; }
+      if (months >= 1200) return { saved, goal, pct, remaining, never: true, interest };
+    } else months = Math.ceil(remaining / S - 1e-9);
     let next = ledger.current.next;
     for (let i = 1; i < months; i++) next = periodFor(next, settings.payDay).next;
-    return { saved, goal, pct, remaining, months, date: next };
+    return { saved, goal, pct, remaining, months, date: next, interest };
   }
 
   // ---------- Places / merchants ----------
@@ -1100,7 +1138,7 @@
   const api = {
     TAX2026, salaryNet, r2, num,
     pad, ymd, parse, addDays, diffDays, daysInMonth, todayStr, periodFor, periodForS, advanceShifts,
-    incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, todayStatus, daysInRange, overUnderStats, rebalanceDelta, projectGoal,
+    incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, todayStatus, daysInRange, overUnderStats, rebalanceDelta, projectGoal, savingsAccounts,
     cleanPlace, topPlaces, txId, mapTransaction, mergeStaleLinks, matchesIgnore, parseAmount, parsePaymentNotification, findDuplicateForBank, findDuplicateForLive, applyBankTransactions
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

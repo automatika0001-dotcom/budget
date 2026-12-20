@@ -666,6 +666,19 @@ t('giving back buffer money from last month is money in, not spending undone (ca
   const g = L.paceGap(lg, '2026-11-20', '2026-11-19');
   near(g.spent, 100, 'spent is what was spent (not 80)'); assert.ok(g.gap > 30, 'behind: ' + g.gap);
 });
+t('savings accounts: transfers are not spending, they earn their yield (changed yields count from their day) and count toward the goal', () => {
+  const st = { settings: { payDay: 17, monthlySaving: 100, goal: 5000, startDate: '2026-01-17', statsFrom: '2026-01-17',
+    savingsAccounts: [{ id: 'a', name: 'Bank', apy: 4, yields: [{ date: '2026-01-17', apy: 2 }, { date: '2026-07-17', apy: 4 }] }] },
+    adjustments: [], reserves: [], incomes: [{ id: 's', date: '2026-01-17', amount: 1000, source: 'X', note: 'Darba alga' }],
+    expenses: [{ id: 't', date: '2026-01-17', amount: 1000, place: 'To savings', savingsAcc: 'a' }, { id: 'e', date: '2026-01-20', amount: 50, place: 'Shop' }] };
+  const lg = L.buildLedger(st, '2026-01-25');
+  near(lg.current.spent, 50, 'the transfer is not spending');
+  const acc = L.savingsAccounts(st, '2027-01-17');
+  const want = 1000 * Math.pow(1.02, 181 / 365) * Math.pow(1.04, 184 / 365);
+  near(acc.balance, want, 'two yields', 0.05); assert.ok(acc.interest > 29 && acc.interest < 31);
+  const g = L.projectGoal(lg, st.settings, L.savingsAccounts(st, '2026-01-25'));
+  assert.ok(g.interest > 0 && g.saved > lg.savedTotal);
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

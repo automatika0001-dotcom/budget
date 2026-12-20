@@ -306,7 +306,7 @@
     const title = kind === 'income' ? (e.source || 'Income') : (e.place || 'Expense');
     return `<div class="item" data-kind="${kind}" data-id="${e.id}">
       <div class="dot">${initial}</div>
-      <div class="meta"><div class="title">${esc(title)}${kind === 'income' && L.incomeKind(e) === 'advance' && !/advance/i.test(title) ? '<span class="tag">advance</span>' : ''}${e.liveId ? '<span class="tag">live</span>' : ''}${e.pending ? '<span class="tag">pending</span>' : ''}${e.notDaily ? '<span class="tag">not daily</span>' : ''}${e.reserveId ? '<span class="tag">reserved</span>' : ''}${(() => { const v = investOf(e.id); if (!v) return ''; if (kind === 'income') return `<span class="tag">+${money(v.profit)} profit</span>`; return `<span class="tag">${v.repaid >= v.fullAmount - 0.004 ? 'paid back' : v.repaid > 0 ? money(v.repaid) + ' back' : 'invested'}</span>`; })()}${e.bankId ? `<span class="tag">${esc(bankLabel())}</span>` : ''}</div>
+      <div class="meta"><div class="title">${esc(title)}${kind === 'income' && L.incomeKind(e) === 'advance' && !/advance/i.test(title) ? '<span class="tag">advance</span>' : ''}${e.liveId ? '<span class="tag">live</span>' : ''}${e.pending ? '<span class="tag">pending</span>' : ''}${e.notDaily ? '<span class="tag">not daily</span>' : ''}${e.savingsAcc ? `<span class="tag">to savings${(() => { const a = savAccs().find((x) => x.id === e.savingsAcc); return a ? ': ' + esc(a.name) : ''; })()}</span>` : ''}${e.reserveId ? '<span class="tag">reserved</span>' : ''}${(() => { const v = investOf(e.id); if (!v) return ''; if (kind === 'income') return `<span class="tag">+${money(v.profit)} profit</span>`; return `<span class="tag">${v.repaid >= v.fullAmount - 0.004 ? 'paid back' : v.repaid > 0 ? money(v.repaid) + ' back' : 'invested'}</span>`; })()}${e.bankId ? `<span class="tag">${esc(bankLabel())}</span>` : ''}</div>
       <div class="sub">${dShort(e.date)}${kind === 'expense' ? (() => { const id = window.Industry.classifyExpense(e, state.settings.industry); const x = id && window.Industry.allIndustries(state.settings.industry).find((y) => y.id === id); return x ? ` · <span style="color:${x.color}">${esc(x.name)}</span>` : ''; })() : ''}${e.note ? ' · ' + esc(e.note) : ''}</div></div>
       <div class="amt num ${kind === 'income' ? 'good' : ''}">${kind === 'income' ? '+' : '-'}${money(e.amount)}</div></div>`;
   }
@@ -1683,7 +1683,8 @@
     const v = $('#view-goal');
     const s = state.settings;
     if (needsSetup()) { v.innerHTML = '<div class="empty">Finish setup first.</div>'; return; }
-    const g = L.projectGoal(ledger, s);
+    const acc = L.savingsAccounts(state, today);
+    const g = L.projectGoal(ledger, s, acc);
     const per = ledger.current;
     const hist = ledger.periods.slice().reverse();
     const reachTxt = g.reached ? 'Goal reached!' : g.never ? 'Set a monthly saving' : dLong(g.date);
@@ -1693,7 +1694,11 @@
         <div class="goal-big">${reachTxt}</div>
         ${g.months ? `<div class="muted small" style="margin-bottom:12px">${g.months} more pay day${g.months === 1 ? '' : 's'} at ${money(s.monthlySaving)} per month</div>` : ''}
         <div class="bar" style="height:14px"><i style="width:${(g.pct * 100).toFixed(1)}%"></i></div>
-        <div class="small" style="display:flex;justify-content:space-between;margin-top:8px"><span class="num"><b>${money(g.saved)}</b> saved</span><span class="num muted">${(g.pct * 100).toFixed(1)}% · ${money(g.remaining)} to go</span></div>
+        <div class="small" style="display:flex;justify-content:space-between;margin-top:8px"><span class="num"><b>${money(g.saved)}</b> saved${g.interest > 0.004 ? ` <span class="muted">(${money(g.interest)} interest)</span>` : ''}</span><span class="num muted">${(g.pct * 100).toFixed(1)}% · ${money(g.remaining)} to go</span></div>
+      </div>
+      <div class="card"><h2>Savings accounts</h2>
+        ${acc.accounts.length ? acc.accounts.map((a) => `<div class="row tap" data-sacc="${a.id}"><span>${esc(a.name)} <span class="muted small">${a.apy}% a year</span></span><span class="num">${money(a.balance)}${a.interest > 0.004 ? ` <span class="good small">+${money(a.interest)}</span>` : ''}</span></div>`).join('') : '<div class="small muted">Add up to 5 accounts with a yield. Their interest counts toward your goal.</div>'}
+        ${acc.accounts.length < 5 ? '<button class="link-btn" id="saAdd">+ Add account</button>' : ''}
       </div>
       ${per ? `<div class="card"><h2>This month (live)</h2>
         <div class="row"><span class="label">Planned saving</span><span class="num">${money(s.monthlySaving)}</span></div>
@@ -1713,6 +1718,8 @@
     const bind = (id, key) => ($(id).onchange = (e) => { s[key] = L.num(e.target.value); save(); render(); });
     bind('#gGoal', 'goal'); bind('#gStart', 'startingSaved');
     v.querySelectorAll('[data-saved]').forEach((c) => (c.onclick = () => openSavedFix(c.dataset.saved)));
+    v.querySelectorAll('[data-sacc]').forEach((c) => (c.onclick = () => openSavAcc(c.dataset.sacc)));
+    const sad = $('#saAdd', v); if (sad) sad.onclick = () => openSavAcc(null);
     // A new monthly saving always counts from today: the days already behind you keep the limit they had.
     $('#gMonthly').onchange = (e) => {
       const from = L.num(s.monthlySaving), to = L.num(e.target.value);
@@ -1724,6 +1731,44 @@
       s.savingLog.push({ date: today, from: same ? L.num(same.from) : from, to });
       s.monthlySaving = to; save(); render(); toast('New saving counts from today');
     };
+  }
+
+  // ---- savings accounts with a yield (up to 5) ----
+  const savAccs = () => (state.settings.savingsAccounts || (state.settings.savingsAccounts = []));
+  function openSavAcc(id) {
+    const list = savAccs(), a = list.find((x) => x.id === id);
+    const isNew = !a, info = a ? (L.savingsAccounts(state, today).accounts.find((x) => x.id === id) || {}) : {};
+    const curApy = a ? info.apy : '';
+    openSheet(`<h3>${isNew ? 'New savings account' : esc(a.name)}</h3>
+      ${a ? boxesHtml([['Balance', money(info.balance || 0)], ['Put in', money(info.deposited || 0)], ['Interest', money(info.interest || 0), 'good']]) : ''}
+      <div class="field"><label>Name</label><input id="saName" value="${a ? esc(a.name) : ''}" placeholder="e.g. Revolut savings"></div>
+      <div class="field"><label>Yield, % a year</label><input id="saApy" class="num" inputmode="decimal" value="${curApy}"><div class="hint">${a ? 'A new yield counts from today; days before keep the old one.' : 'Compounded daily.'}</div></div>
+      <div class="field-row">
+        <div class="field"><label>Already in it, ${SYM}</label><input id="saOpen" class="num" inputmode="decimal" value="${a && a.opening ? a.opening : ''}"></div>
+        <div class="field"><label>Since</label><input id="saDate" type="date" value="${(a && a.openDate) || today}"></div>
+      </div>
+      <div class="hint">Mark payments as "Transfer to savings" (open a payment) to add them to this account.</div>
+      <div class="actions">${isNew ? '' : '<button class="btn danger" id="saDel">Delete</button>'}<button class="btn primary" id="saSave">Save</button></div>`, (b) => {
+      $('#saSave', b).onclick = () => {
+        const name = $('#saName', b).value.trim(), apy = L.r2(L.num($('#saApy', b).value));
+        if (!name) return toast('Give it a name');
+        const rec = a || { id: uid(), yields: [] };
+        rec.name = name;
+        rec.yields = (rec.yields || []).filter((y) => y.date !== today);
+        const last = rec.yields.slice().sort((x, y) => (x.date < y.date ? -1 : 1)).pop();
+        if (!last || Math.abs(L.num(last.apy) - apy) > 0.0001) rec.yields.push({ date: isNew ? ($('#saDate', b).value || today) : today, apy });
+        rec.apy = apy;
+        rec.opening = L.r2(L.num($('#saOpen', b).value)); rec.openDate = $('#saDate', b).value || today;
+        if (isNew) list.push(rec);
+        save(); closeSheet(); render(); toast(isNew ? 'Account added' : 'Saved');
+      };
+      const d = $('#saDel', b);
+      if (d) d.onclick = () => {
+        state.settings.savingsAccounts = list.filter((x) => x !== a);
+        for (const e of state.expenses) if (e.savingsAcc === a.id) delete e.savingsAcc; // back to plain payments
+        save(); closeSheet(); render(); toast('Account deleted');
+      };
+    });
   }
 
   // Correct a past month's saved amount (only the savings record; the month's spending stays as it was).
@@ -1778,6 +1823,7 @@
       })()}</select>
         <label class="toggle small" style="margin-top:6px"><span>Every payment from this shop</span><input type="checkbox" id="eIndAll"></label></div>
       <label class="toggle"><span>Not daily spending<span class="small muted" style="display:block">Comes off your money, never overspend or catch-up</span></span><input type="checkbox" id="eNotDaily" ${e.notDaily ? 'checked' : ''}></label>
+      ${savAccs().length ? `<div class="field"><label>Transfer to savings</label><select id="eSavAcc"><option value="">No, a payment</option>${savAccs().map((a) => `<option value="${a.id}" ${e.savingsAcc === a.id ? 'selected' : ''}>${esc(a.name)} · ${a.apy}%</option>`).join('')}</select><div class="hint">Your saving moving into that account: not spending, and it earns the account's yield.</div></div>` : ''}
       <div class="actions">${isNew ? '' : '<button class="btn danger" id="eDel">Delete</button>'}<button class="btn primary" id="eSave">Save</button></div>`, (b) => {
       setTimeout(() => isNew && $('#eAmt', b).focus(), 50);
       $$('.place-suggest button', b).forEach((x) => (x.onclick = () => ($('#ePlace', b).value = x.dataset.p)));
@@ -1792,6 +1838,7 @@
           if (key) window.Industry.moveShop(key, null, ind, state.expenses.concat(isNew ? [rec] : []), state.settings.industry);
         }
         if ($('#eNotDaily', b).checked) rec.notDaily = true; else delete rec.notDaily; // this one payment works like rent
+        const sa = $('#eSavAcc', b); if (sa) { if (sa.value) rec.savingsAcc = sa.value; else delete rec.savingsAcc; }
         const askInvest = ind === 'invest' && !wasInv;
         if (isNew) state.expenses.push(rec);
         else if (rec.bankId) rec.edited = true; // your edit wins over later bank updates
