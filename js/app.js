@@ -359,11 +359,14 @@
   // Spent from savings while waiting for a late pay (the month before ran on, then the buffer, then savings):
   // it is paid back to savings with catch-up once the pay is in, even with the switch off.
   const borrowedWait = () => { const c = ledger && ledger.current; return !!(c && L.num(c.carryIn) < 0 && c.pay && c.start > c.pay); };
+  // Behind the even pace with nothing left in the buffer while the buffer is on: catch-up takes over (even with
+  // its switch off) and the buffer waits until you're caught up, then builds again.
+  const bufBehind = () => bufCfg().on && !(L.num(ledger.bufferMorning) > 0.004) && autoDebt() > 0.004;
   function autoPlan() {
     // a buffer put aside pays for days over: catch-up waits until it's used up, then starts as usual
     if (L.num(ledger.bufferMorning) > 0.004) return null;
-    if (!autoOn() && !borrowedWait()) return null;
-    const D = autoOn() ? autoDebt() : Math.min(autoDebt(), L.carryLeft(ledger, L.addDays(today, -1)));
+    if (!autoOn() && !borrowedWait() && !bufBehind()) return null;
+    const D = autoOn() || bufBehind() ? autoDebt() : Math.min(autoDebt(), L.carryLeft(ledger, L.addDays(today, -1)));
     if (!(D > 0.004)) return null;
     const M = minDaily();
     // the even pace per day: this month's money for daily spending (after rent, utilities, savings, reserves and
@@ -519,7 +522,7 @@
     const cp0 = modeOn() ? catchPlan() : null;
     const cp = cp0 && !cp0.auto ? cp0 : null; // the buffer's own plan (catch-up runs by itself)
     // ---- catch-up: a bar of what's paid back, then today / next / done in small boxes
-    const ap = autoOn() ? autoPlan() : null;
+    const ap = autoOn() || bufBehind() ? autoPlan() : null;
     let cu = '';
     if (ap && ap.today) {
       const t = ap.today, behind = L.num(t.debtBefore);
@@ -1144,6 +1147,8 @@
     const wins = payWindows();
     const per = first <= today && today <= last ? wins.find((w) => w.isCurrent) : wins.find((w) => w.start >= first && w.start <= last) || wins.find((w) => w.from <= last && w.to >= first);
     const pf = per ? windowFigures(per) : null;
+    // no buffer left and behind the even pace (today's spending included): how far over it you are
+    const overPace = per && per.isCurrent && !(L.num(ledger.bufferLeft) > 0.004) ? Math.max(0, L.r2(L.paceGap(ledger, today, today).gap)) : 0;
     v.innerHTML = `
       <div class="navrow"><button class="icon-btn" id="calPrev"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
         <span class="lbl">${MONTHS_LONG[m]} ${y}</span>
@@ -1156,7 +1161,7 @@
       <div class="stat-grid">
         <div class="stat"><div class="k">Spent</div><div class="v num">${money(pf.spent)}</div></div>
         ${fixedOn() ? `<div class="stat"><div class="k">Income</div><div class="v num good">${money(pf.income)}</div></div>` : `<div class="stat"><div class="k">PRSI</div><div class="v num ${pf.pri < 0 ? 'bad' : 'good'}">${money(pf.pri)}</div></div>`}
-        <div class="stat"><div class="k">${per.isCurrent ? 'Left' : 'Left over'}</div><div class="v num ${pf.left < 0 ? 'bad' : 'good'}">${signed(pf.left)}${pf.buf > 0.004 ? `<span class="kv-sub">${money(pf.buf)} in buffer</span>` : ''}</div></div>
+        <div class="stat"><div class="k">${per.isCurrent ? 'Left' : 'Left over'}</div><div class="v num ${pf.left < 0 ? 'bad' : 'good'}">${signed(pf.left)}${pf.buf > 0.004 ? `<span class="kv-sub">${money(pf.buf)} in buffer</span>` : per.isCurrent && overPace > 0.004 ? `<span class="kv-sub bad">${money(overPace)} over even pace</span>` : ''}</div></div>
       </div>` : ''}
       ${payToPayHtml()}
       <p class="small muted" style="text-align:center">Tap a day to see or add expenses.</p>`;
