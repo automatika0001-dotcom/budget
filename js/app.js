@@ -208,12 +208,26 @@
       save(); ledger = L.buildLedger(state, today, opts);
     }
     // Behind the even pace by more than the buffer holds (by this morning): the buffer is used up. What it holds
-    // goes back into this month's money from today, and catch-up pays back the rest (see bufBehind).
+    // goes back into this month's money from today, and catch-up pays back the rest (below).
     if (bf && bf.on && ledger.current && L.num(ledger.bufferMorning) > 0.004) {
       const held = L.num(ledger.bufferMorning), ahead = -L.r2(L.paceGap(ledger, today, L.addDays(today, -1)).gap);
       if (held + ahead < -0.004) {
         bf.holds = (bf.holds || []).concat([{ date: today, amount: -L.r2(held) }]);
         save(); ledger = L.buildLedger(state, today, opts);
+      }
+    }
+    // Behind the even pace with an empty buffer: the buffer switches off and catch-up switches on (both shown so on
+    // Today). Once caught up, both switch back to how they were.
+    if (bf && ledger.current) {
+      const s0 = state.settings, debt = autoDebt();
+      if (bf.on && !(L.num(ledger.bufferMorning) > 0.004) && debt > 0.004) {
+        bf.on = false; bf.autoOff = true;
+        if (s0.autoCatchup === false) { s0.autoCatchup = true; s0.catchupAutoOn = true; }
+        save();
+      } else if (bf.autoOff && !(debt > 0.004)) {
+        bf.autoOff = false; bf.on = true; bf.waiting = false; bf.start = today; bf.began = today; bf.target = L.addDays(today, Math.max(1, L.num(bf.days) || 14) - 1); bf.targetFrom = today;
+        if (s0.catchupAutoOn) { s0.autoCatchup = false; s0.catchupAutoOn = false; }
+        save();
       }
     }
     // A finished month is locked 3 days after it ends (late bank bookings): its results never change again.
@@ -370,12 +384,11 @@
   const borrowedWait = () => { const c = ledger && ledger.current; return !!(c && L.num(c.carryIn) < 0 && c.pay && c.start > c.pay); };
   // Behind the even pace with nothing left in the buffer while the buffer is on: catch-up takes over (even with
   // its switch off) and the buffer waits until you're caught up, then builds again.
-  const bufBehind = () => bufCfg().on && !(L.num(ledger.bufferMorning) > 0.004) && autoDebt() > 0.004;
   function autoPlan() {
     // a buffer put aside pays for days over: catch-up waits until it's used up, then starts as usual
     if (L.num(ledger.bufferMorning) > 0.004) return null;
-    if (!autoOn() && !borrowedWait() && !bufBehind()) return null;
-    const D = autoOn() || bufBehind() ? autoDebt() : Math.min(autoDebt(), L.carryLeft(ledger, L.addDays(today, -1)));
+    if (!autoOn() && !borrowedWait()) return null;
+    const D = autoOn() ? autoDebt() : Math.min(autoDebt(), L.carryLeft(ledger, L.addDays(today, -1)));
     if (!(D > 0.004)) return null;
     const M = minDaily();
     // the even pace per day: this month's money for daily spending (after rent, utilities, savings, reserves and
@@ -531,7 +544,7 @@
     const cp0 = modeOn() ? catchPlan() : null;
     const cp = cp0 && !cp0.auto ? cp0 : null; // the buffer's own plan (catch-up runs by itself)
     // ---- catch-up: a bar of what's paid back, then today / next / done in small boxes
-    const ap = autoOn() || bufBehind() ? autoPlan() : null;
+    const ap = autoOn() ? autoPlan() : null;
     let cu = '';
     if (ap && ap.today) {
       const t = ap.today, behind = L.num(t.debtBefore);
@@ -552,7 +565,7 @@
     // ---- buffer: building or refilling it, waiting for catch-up, or full (put aside)
     let bu = '';
     const held = L.num(ledger.bufferLeft), total = L.num(bf.total || bf.debt);
-    if (modeOn() === 'buffer' && cp0 && cp0.auto) bu += `<div class="kv-note">Buffer ${bf.builtOn ? 'refills' : 'starts'} once you are caught up. <button class="link-btn" id="bfEdit">Change</button></div>`;
+    if (bf.autoOff) bu += `<div class="kv-note">Buffer off while you catch up: it switches back on when you're caught up.</div>`;
     if (modeOn() === 'buffer' && cp) {
       const after = cp.eta ? cp.after : null; // back to the even pace (the buffer is put aside, not in it)
       bu += barHtml(bf.builtOn ? 'Refilling buffer' : 'Building buffer', Math.min(total, bufHaveLive()), total, 'orange') +
@@ -569,7 +582,7 @@
   function bindCatchup(v, ts) {
     const sw = $('#cuOn', v);
     if (sw) sw.onchange = () => {
-      state.settings.autoCatchup = sw.checked; save(); render();
+      state.settings.autoCatchup = sw.checked; state.settings.catchupAutoOn = false; save(); render();
       toast(sw.checked ? 'Catch-up on: starts by itself when you overspend' : 'Catch-up off');
     };
     const bs = $('#bfOn', v);
@@ -579,7 +592,7 @@
         // off: what's put aside goes back into this month's budget
         const bf = bufCfg(), left = L.r2(L.num(ledger.bufferLeft));
         if (left > 0.004) bf.holds = (bf.holds || []).concat([{ date: today, amount: -left }]);
-        Object.assign(bf, { on: false, full: false, keep: false }); save(); render();
+        Object.assign(bf, { on: false, full: false, keep: false, autoOff: false }); save(); render();
         toast(left > 0.004 ? `Buffer off: ${money(left)} back in your budget` : 'Buffer off');
       }
     };
