@@ -630,8 +630,13 @@
     // Buffer: spending it paid for doesn't count (it never puts you behind), and money put aside into it counts
     // like spent on that day (the month's even pace stays the same, so you are that much less under it; giving
     // it back does the opposite). So Lm stays the month's whole money and S carries what went into the buffer.
+    // Giving back only un-counts what this month itself put in: buffer money from earlier months given back is
+    // simply money coming into this month (it's in the pool from that day), not spending undone.
+    let own = 0;
     for (const d of daysInRange(ledger, p0, last, today)) {
-      const Sb = S, pr = d.paidRes || 0, held = d.bufIn || 0, heldMorning = held - (d.bufEnd || 0);
+      let held = d.bufIn || 0;
+      if (held >= 0) own += held; else { const back = Math.min(-held, own); own -= back; held = -back; }
+      const Sb = S, pr = d.paidRes || 0, heldMorning = held - (d.bufEnd || 0);
       S += d.spent - (d.buf || 0) + pr + held; P += pr;
       Lm = Sb + pr + heldMorning + Math.max(0, d.pool !== undefined ? d.pool - d.before : 0);
     }

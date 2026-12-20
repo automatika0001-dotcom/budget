@@ -658,6 +658,14 @@ t('an investment bought today never changes last month through a payout that cam
   near(lg.periods[0].leftover, 0, 'last month keeps its payout'); near(lg.current.carryIn, 0, 'nothing carried');
   near(lg.current.leftover, 883.12, 'the purchase is money out this month');
 });
+t('giving back buffer money from last month is money in, not spending undone (catch-up sees the real gap)', () => {
+  const st = { settings: { payDay: 17, monthlySaving: 0, startDate: '2026-10-17', statsFrom: '2026-10-17', buffer: { holds: [{ date: '2026-11-16', amount: 20, end: true }, { date: '2026-11-18', amount: -20 }] } },
+    adjustments: [], reserves: [], incomes: [{ id: 's1', date: '2026-10-17', amount: 620, source: 'X', note: 'Darba alga' }, { id: 's2', date: '2026-11-17', amount: 600, source: 'X', note: 'Darba alga' }],
+    expenses: [{ id: 'e', date: '2026-10-20', amount: 600, place: 'Shop' }, { id: 'f', date: '2026-11-18', amount: 100, place: 'Shop' }] };
+  const lg = L.buildLedger(st, '2026-11-20');
+  const g = L.paceGap(lg, '2026-11-20', '2026-11-19');
+  near(g.spent, 100, 'spent is what was spent'); assert.ok(g.gap > 50, 'behind: ' + g.gap);
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----
