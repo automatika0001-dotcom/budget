@@ -1697,6 +1697,7 @@
         <div class="small" style="display:flex;justify-content:space-between;margin-top:8px"><span class="num"><b>${money(g.saved)}</b> saved${g.interest > 0.004 ? ` <span class="muted">(${money(g.interest)} interest)</span>` : ''}</span><span class="num muted">${(g.pct * 100).toFixed(1)}% · ${money(g.remaining)} to go</span></div>
       </div>
       <div class="card"><h2>Savings accounts</h2>
+        ${savingsSplitHtml(g, acc)}
         ${acc.accounts.length ? acc.accounts.map((a) => `<div class="row tap" data-sacc="${a.id}"><span>${esc(a.name)} <span class="muted small">${a.apy}% a year</span></span><span class="num">${money(a.balance)}${a.interest > 0.004 ? ` <span class="good small">+${money(a.interest)}</span>` : ''}</span></div>`).join('') : '<div class="small muted">Add up to 5 accounts with a yield. Their interest counts toward your goal.</div>'}
         ${acc.accounts.length < 5 ? '<button class="link-btn" id="saAdd">+ Add account</button>' : ''}
       </div>
@@ -1769,6 +1770,33 @@
         save(); closeSheet(); render(); toast('Account deleted');
       };
     });
+  }
+
+  // Where your savings are (a bar split by account, the rest not in any) and how the yields move the goal date.
+  const SAV_COLORS = ['#4dabf7', '#69db7c', '#ffa94d', '#da77f2', '#ffd43b'];
+  function savingsSplitHtml(g, acc) {
+    if (!acc.accounts.length) return '';
+    const total = Math.max(0.01, L.num(g.saved));
+    const parts = acc.accounts.map((a, i) => ({ name: a.name, v: Math.max(0, a.balance), c: SAV_COLORS[i % 5] }));
+    const inAcc = parts.reduce((x, p) => x + p.v, 0);
+    const rest = Math.max(0, L.r2(total - inAcc));
+    if (rest > 0.004) parts.push({ name: 'Not in an account', v: rest, c: 'var(--surface-2)' });
+    const sum = Math.max(total, inAcc);
+    const bar = `<div style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--surface-2);margin:4px 0 8px">${parts.map((p) => `<i style="width:${(p.v / sum * 100).toFixed(2)}%;background:${p.c}"></i>`).join('')}</div>`;
+    const legend = parts.map((p) => `<div class="row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${p.c};margin-right:8px"></i>${esc(p.name)}</span><span class="num">${money(p.v)} <span class="muted small">${(p.v / sum * 100).toFixed(0)}%</span></span></div>`).join('');
+    // goal date with the yields against without them
+    const plain = L.projectGoal(ledger, state.settings, null);
+    let cmp = '';
+    if (!g.reached && !g.none) {
+      const wD = g.date, oD = plain.date, wM = g.months || 0, oM = plain.months || 0;
+      const sooner = oM - wM;
+      const w = oM > 0 ? Math.max(4, (wM / oM) * 100) : 100;
+      cmp = `<div class="small muted" style="margin-top:10px">Goal date</div>
+        <div class="mbar"><div class="mbar-top"><span>With yields</span><span class="num">${wD ? dShort(wD) + ' ' + wD.slice(0, 4) : 'never'}</span></div><div class="mbar-track"><div class="mbar-fill" style="width:${w.toFixed(1)}%;background:var(--good)"></div></div></div>
+        <div class="mbar"><div class="mbar-top"><span>Without</span><span class="num">${oD ? dShort(oD) + ' ' + oD.slice(0, 4) : 'never'}</span></div><div class="mbar-track"><div class="mbar-fill" style="width:100%;background:var(--muted)"></div></div></div>
+        ${boxesHtml([['Interest so far', money(acc.interest), 'good'], ['Sooner by', sooner > 0 ? `${sooner}<span class="kv-sub">month${sooner === 1 ? '' : 's'}</span>` : '0', sooner > 0 ? 'good' : '']])}`;
+    }
+    return bar + legend + cmp + '<div style="height:8px"></div>';
   }
 
   // Correct a past month's saved amount (only the savings record; the month's spending stays as it was).
