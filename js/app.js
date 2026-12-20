@@ -552,7 +552,8 @@
       const tr = state.settings.cuTrack;
       if (!tr || tr.per !== ledger.current.start || behind > L.num(tr.total) + 0.004 || tr.done) { state.settings.cuTrack = { per: ledger.current.start, total: L.r2(behind) }; save(); }
       const total = L.num(state.settings.cuTrack.total);
-      const next = ap.missing <= 0.004 ? null : !ap.eta ? null : ap.eta === ts.nextDate ? ['Tomorrow', money(ts.nextAllowance)] : ['Then', `${money(minDaily())}<span class="kv-sub">a day</span>`];
+      // once caught up: the budget from the day after (not the catch-up budget again)
+      const next = ap.missing <= 0.004 || !ap.eta || ap.after === null || ap.after === undefined ? null : ['After', `${money(ap.after)}<span class="kv-sub">from ${dShort(L.addDays(ap.eta, 1))}</span>`];
       cu = barHtml('Caught up', L.r2(Math.max(0, total - ap.missing)), total) +
         boxesHtml([['Budget today', money(t.limit)], next, ['Done at', ap.missing <= 0.004 ? 'today' : ap.eta ? dShort(ap.eta) : 'never', ap.eta || ap.missing <= 0.004 ? '' : 'bad']]) +
         `<button class="link-btn" id="cuSet">Change budget or days</button>`;
