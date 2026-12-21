@@ -1549,7 +1549,8 @@
     const limVals = limDays.map((d) => L.r2(d.allow || 0));
     const limHtml = limDays.length ? `<div class="card"><h2>Daily budget over time${ui.statsMode === 'month' ? ' <span class="muted small">last 30 days</span>' : ''}</h2><div class="chart-box"><canvas id="c5"></canvas></div>
         ${boxesHtml([['Average', money(L.r2(limVals.reduce((a, x) => a + x, 0) / limVals.length))], ['Lowest', money(Math.min(...limVals))], ['Highest', money(Math.max(...limVals))]])}</div>` : '';
-    const statExp = fixedOn() ? state.expenses : state.expenses.filter((e) => !isFixedE(e));
+    // (a transfer to a savings account isn't spending: it's never in where the money went)
+    const statExp = state.expenses.filter((e) => !e.savingsAcc && (fixedOn() || !isFixedE(e)));
     const places = L.topPlaces(statExp, from > ledger.statsFrom ? from : ledger.statsFrom, to, state.settings.aliases, 0.01, window.Industry.brandKey);
     const placeTotal = places.reduce((s, p) => s + p.total, 0);
     const palette = [css('--accent'), '#5fd3a0', '#6ab8f2', '#b48cf2', '#f2a65f', '#f26a9a', '#f5c35b', '#7ad1d8'];
@@ -2353,7 +2354,7 @@
   function openClassify() {
     const cfg = state.settings.industry;
     const I = window.Industry;
-    const groups = I.unclassifiedGroups(state.expenses, cfg);
+    const groups = I.unclassifiedGroups(state.expenses.filter((e) => !e.savingsAcc), cfg);
     const inds = I.allIndustries(cfg).filter((x) => x.id !== 'other');
     const mine = (id) => Object.keys(cfg.map).filter((k) => cfg.map[k] === id);
     const scroller = $('#sheet'), keep = scroller.hidden ? 0 : scroller.scrollTop;
@@ -2497,7 +2498,7 @@
     setTimeout(() => URL.revokeObjectURL(a.href), 2000);
   }
   function exportUnclassified() {
-    const r = window.Industry.unclassifiedCsv(state.expenses, state.settings.industry);
+    const r = window.Industry.unclassifiedCsv(state.expenses.filter((e) => !e.savingsAcc), state.settings.industry);
     if (!r.count) return toast('Every payment is classified already');
     if (!(window.AndroidBridge && window.AndroidBridge.saveFile)) toast(`${r.count} payments from ${r.shops} unclassified shops`, 4000);
     saveText(`cbudget-unclassified-${today}.csv`, r.csv, 'text/csv');
