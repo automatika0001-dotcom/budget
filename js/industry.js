@@ -132,7 +132,18 @@
   const BRAND_LIST = Object.entries(BRANDS).flatMap(([id, keys]) => keys.map((k) => [k, id]));
   // A shop you took out of a category stays unsorted (map value UNSORTED), even when a built-in rule knows it.
   const UNSORTED = '-';
+  // Classifying a payment tries many rules, and the budget asks for the same ones again and again. The app turns
+  // this memory on (memo(true)) and clears it whenever anything is saved (memo()).
+  let cache = null;
+  function memo(on) { if (on === undefined ? cache : on) cache = new Map(); else cache = null; }
   function classify(place, note, cfg) {
+    if (!cache) return classifyRaw(place, note, cfg);
+    const k = (place || '') + '\u0001' + (note || '') + (cfg ? '' : '\u0001-');
+    let v = cache.get(k);
+    if (v === undefined) { v = classifyRaw(place, note, cfg); cache.set(k, v); }
+    return v;
+  }
+  function classifyRaw(place, note, cfg) {
     const u = userIndustry(place, cfg);
     if (u === UNSORTED) return null;
     if (u && (BY_ID[u] || (cfg.custom || []).some((c) => c.id === u))) return u;
@@ -247,7 +258,7 @@
     }
     return changed;
   }
-  const api = { UNSORTED, shopsIn, moveShop, autoIndustry, fixMapKeys, FIXED, isFixedExpense, isPlannedInd, INDUSTRIES, RULES, brandKey, keysMatch, classify, classifyExpense, allIndustries, byIndustry, unclassifiedGroups, unclassifiedCsv };
+  const api = { memo, UNSORTED, shopsIn, moveShop, autoIndustry, fixMapKeys, FIXED, isFixedExpense, isPlannedInd, INDUSTRIES, RULES, brandKey, keysMatch, classify, classifyExpense, allIndustries, byIndustry, unclassifiedGroups, unclassifiedCsv };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.Industry = api;
 })(typeof window !== 'undefined' ? window : globalThis);

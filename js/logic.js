@@ -224,13 +224,15 @@
     // spent over its limit takes the difference from it (as long as there is some left): that day isn't over, and
     // the money comes back to the month after the day, so the next days keep their budget.
     // (a hold marked end: true is put aside after that day, so the day keeps its own budget: a month end)
-    const bufHolds = {}, bufHoldsEnd = {};
+    // (goal: what the buffer was being filled to; never filled past it, even when an older payment changes later)
+    const bufHolds = {}, bufHoldsEnd = {}, bufGoal = {};
     for (const h of ((s.buffer && s.buffer.holds) || [])) {
       if (!h || !h.date || !num(h.amount)) continue;
       const m = h.end ? bufHoldsEnd : bufHolds;
       m[h.date] = r2((m[h.date] || 0) + num(h.amount));
+      if (h.end && num(h.goal) > 0) bufGoal[h.date] = Math.max(bufGoal[h.date] || 0, num(h.goal));
     }
-    const more = { resByDay, paidByDay, bufHolds, bufHoldsEnd };
+    const more = { resByDay, paidByDay, bufHolds, bufHoldsEnd, bufGoal };
     // Income totals in statistics leave investment payouts out: they are weighed against the money put in (above,
     // so they still shape the budget), and adding them to income would count the same money twice.
     const isInvI = (opts && opts.isInvestInc) || (() => false);
@@ -563,6 +565,8 @@
       // overspent because of it, the buffer just gets less)
       let endIn = bufHoldsEnd[d] || 0;
       if (endIn > 0) endIn = r2(Math.min(endIn, Math.max(0, eff - before)));
+      const goal = more && more.bufGoal && more.bufGoal[d];
+      if (endIn > 0 && goal) endIn = r2(Math.min(endIn, Math.max(0, goal - bufLeft)));
       if (endIn) { eff -= endIn; bufLeft = r2(bufLeft + endIn); const o = out[out.length - 1]; o.bufIn = r2(o.bufIn + endIn); o.bufEnd = r2(endIn); o.bufLeft = bufLeft; }
       if (!holiday) budgetLeft--;
     }
@@ -1145,7 +1149,7 @@
       const oldId = y.bankId;
       y.bankId = best.bankId; y.bankPlace = best.bankPlace || best.place; delete y.pending;
       if (!y.edited) y.amount = best.amount; // the older entry keeps its date: where the payment first showed up
-      for (const k of ['industry', 'reserveId', 'notDaily']) if (best[k] && !y[k]) y[k] = best[k];
+      for (const k of ['industry', 'reserveId', 'notDaily', 'savingsAcc']) if (best[k] && !y[k]) y[k] = best[k];
       data.expenses = data.expenses.filter((e) => e !== best);
       if (oldId && data.ignoredBankIds.indexOf(oldId) < 0) data.ignoredBankIds.push(oldId);
       merged++;

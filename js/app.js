@@ -22,7 +22,8 @@
       minDaily: 0, overspendWaive: null, // automatic catch-up: budget per catch-up day, overspend not caught up
       buffer: { on: false, start: '', days: 14, min: 0, debt: 0 }
     },
-    expenses: [], incomes: [], adjustments: [], ignoredBankIds: [], liveSeen: [], liveLog: [], closed: {}, reserves: []
+    expenses: [], incomes: [], adjustments: [], ignoredBankIds: [], liveSeen: [], liveLog: [], closed: {}, reserves: [],
+    dayLimits: {} // { date: the limit that day had while catching up or building a buffer, null = the normal one }
   });
 
   function deepMerge(base, extra) {
@@ -119,7 +120,7 @@
   function save() {
     try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
     catch (e) { console.error(e); try { toast('Could not save: phone storage is full. Export a backup in Settings.', 6000); } catch (x) {} }
-    saveSeq++;
+    saveSeq++; window.Industry.memo();
     if (!bkmeta.dirty) { bkmeta.dirty = true; saveMeta(); }
   }
   // Backup bookkeeping lives outside the budget data (so restoring a backup never overwrites it).
@@ -140,7 +141,7 @@
   const backupKey = () => state.settings.backup.pass || state.settings.account.secret;
   const recoveryCode = () => BB.makeRecoveryCode({ workerUrl: bridgeUrl(), token: state.settings.bank.token, uid: state.settings.account.uid, secret: state.settings.account.secret });
 
-  const ui = { tab: 'today', statsMode: 'month', statsOffset: 0, calOffset: 0, charts: {} };
+  const ui = { tab: 'today', statsMode: 'month', statsOffset: 0, whereMode: 'ind', charts: {} };
   let ledger, today;
 
   // ---------------- helpers ----------------
@@ -201,7 +202,7 @@
       const lg = L.buildLedger(state, per.end, opts);
       const need = L.r2(L.num(bf.total) - L.num(lg.bufferLeft)); // what it's missing (it may have paid for days over)
       const put = Math.min(need, Math.max(0, -L.r2(L.paceGap(lg, per.end, per.end).gap)));
-      if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: per.end, amount: L.r2(put), end: true }]); // after that day: it keeps its budget
+      if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: per.end, amount: L.r2(put), end: true, goal: L.num(bf.total) }]); // after that day: it keeps its budget
       bf.start = L.addDays(per.end, 1);
       if (need - put <= 0.004) { if (!bf.full) bf.builtOn = per.end; bf.full = true; }
       else bf.target = null; // still missing: the new month gets a new goal date
@@ -237,18 +238,49 @@
       save();
       ledger = L.buildLedger(state, today, opts);
     }
+    // Today's plan can change the buffer itself (it got full, a refill began): work the numbers out again with
+    // that, so every screen shows the settled ones straight away.
+    for (let i = 0; i < 3 && ledger.current; i++) {
+      const seq = saveSeq, cp = catchPlan();
+      if (saveSeq !== seq) { ledger = L.buildLedger(state, today, opts); continue; }
+      // Remember the limit this day has. Past days keep it: switching catch-up or the buffer on or off later
+      // (or a new minimum) never turns an old day over or under.
+      const lim = cp && cp.today && !cp.today.holiday ? cp.today.limit : null;
+      const log = state.dayLimits || (state.dayLimits = {});
+      if (log[today] !== lim) { log[today] = lim; save(); }
+      break;
+    }
   }
 
+  // Screens are drawn once and kept: a tap on the bottom menu only shows one. Every change of the data (render)
+  // makes them all out of date; the one on screen is redrawn right away, the others while the phone is idle.
+  const VIEWS = { today: ['Today', () => renderToday()], stats: ['Stats', () => renderStats()], goal: ['Savings goal', () => renderGoal()] };
+  let dataSeq = 0, idleJob = 0;
+  const drawn = {};
+  const whenIdle = window.requestIdleCallback ? (f) => window.requestIdleCallback(f, { timeout: 1500 }) : (f) => setTimeout(f, 120);
+  function draw(tab) { if (drawn[tab] !== dataSeq) { drawn[tab] = dataSeq; VIEWS[tab][1](); } }
   function render() {
-    recompute();
-    const titles = { today: 'Today', calendar: 'Calendar', money: 'Income', stats: 'Statistics', goal: 'Savings goal' };
-    $('#viewTitle').textContent = titles[ui.tab];
+    window.Industry.memo();
+    recompute(); dataSeq++;
+    showView();
+  }
+  function showView() {
+    $('#viewTitle').textContent = VIEWS[ui.tab][0];
     const per = ledger.current;
     $('#periodLabel').textContent = per ? `${dShort(per.start)} to ${dShort(per.end)}` : 'Budget';
-    $$('.view').forEach((v) => (v.hidden = v.id !== 'view-' + ui.tab));
+    draw(ui.tab);
+    for (const t in VIEWS) $('#view-' + t).hidden = t !== ui.tab;
     $$('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
-    Object.values(ui.charts).forEach((c) => c.destroy()); ui.charts = {};
-    ({ today: renderToday, calendar: renderCalendar, money: renderMoney, stats: renderStats, goal: renderGoal })[ui.tab]();
+    if (ui.tab === 'stats') drawCharts();
+    const job = ++idleJob;
+    const next = () => { if (job !== idleJob) return; const t = Object.keys(VIEWS).find((x) => drawn[x] !== dataSeq); if (t) { draw(t); whenIdle(next); } };
+    whenIdle(next);
+  }
+  function showTab(tab) {
+    if (ui.tab === tab) return;
+    ui.tab = tab;
+    if (L.todayStr() !== today) render(); else { showView(); if (tab === 'today') refreshStatus(); }
+    window.scrollTo(0, 0);
   }
 
   function needsSetup() { return !state.settings.startDate; }
@@ -439,7 +471,7 @@
         // budget is already back to normal (not the extra it was built from). Yesterday keeps its budget.
         const y = L.addDays(today, -1);
         const on = ledger.current && y >= ledger.current.start && bf.began && y >= bf.began && !bf.full ? y : today;
-        if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: on, amount: put, end: true }]);
+        if (put > 0.004) bf.holds = (bf.holds || []).concat([{ date: on, amount: put, end: true, goal: total }]);
         const first = !bf.builtOn;
         if (!bf.full) { bf.full = true; if (first) bf.builtOn = today; }
         bf.carried = 0;
@@ -796,7 +828,7 @@
     const linkedHere = new Set(resPaidWith(r).map((e) => e.id));
     const usedElsewhere = new Set(state.expenses.filter((e) => e.reserveId && e.reserveId !== r.id).map((e) => e.id));
     const from = L.addDays(r.date, -3);
-    const cands = state.expenses.filter((e) => linkedHere.has(e.id) || (!usedElsewhere.has(e.id) && !e.ignored && e.date >= from && e.date >= openFrom()))
+    const cands = state.expenses.filter((e) => linkedHere.has(e.id) || (!usedElsewhere.has(e.id) && !e.ignored && !e.savingsAcc && e.date >= from && e.date >= openFrom()))
       .sort((x, y) => (linkedHere.has(y.id) - linkedHere.has(x.id)) || Math.abs(L.num(x.amount) - r.amount) - Math.abs(L.num(y.amount) - r.amount) || y.date.localeCompare(x.date)).slice(0, 25);
     const pre = linkedHere.size ? linkedHere : new Set(st0 === 'paid' ? cands.filter((e) => Math.abs(L.num(e.amount) - r.amount) < 0.005).slice(0, 1).map((e) => e.id) : []);
     openSheet(`<h3>${esc(r.name)}</h3>
@@ -837,7 +869,7 @@
   function autoLinkReserves(newIds) {
     let n = 0;
     for (const r of activeReserves()) {
-      const e = state.expenses.find((x) => newIds.has(x.id) && !x.reserveId && !x.ignored && Math.abs(L.num(x.amount) - L.num(r.amount)) < 0.005 && x.date >= r.date);
+      const e = state.expenses.find((x) => newIds.has(x.id) && !x.reserveId && !x.ignored && !x.savingsAcc && Math.abs(L.num(x.amount) - L.num(r.amount)) < 0.005 && x.date >= r.date);
       if (e) { setReserveStatus(r, 'paid', [e.id]); n++; }
     }
     return n;
@@ -858,7 +890,7 @@
     const all = txLog().filter((x) => (filter === 'all' || x.kind === filter) && hit(x));
     const shown = all.slice(0, limit);
     const inSum = all.filter((x) => x.kind === 'income' && !isInvestInc(x.e)).reduce((a, x) => a + L.num(x.e.amount), 0);
-    const outSum = all.filter((x) => x.kind === 'expense' && !isInvestExp(x.e)).reduce((a, x) => a + L.num(x.e.amount), 0);
+    const outSum = all.filter((x) => x.kind === 'expense' && !isInvestExp(x.e) && !x.e.savingsAcc).reduce((a, x) => a + L.num(x.e.amount), 0);
     const both = filter === 'all' ? all : txLog().filter(hit); // P&L needs both sides, whatever the filter
     const pl = invPL(both.filter((x) => x.kind === 'expense').map((x) => x.e), both.filter((x) => x.kind === 'income').map((x) => x.e));
     const inAll = L.r2(inSum + Math.max(0, pl)), outAll = L.r2(outSum + Math.max(0, -pl));
@@ -902,31 +934,37 @@
     return `<div class="tomorrow ${cls}"><span>${label}</span><b class="num">${money(ts.nextAllowance)}</b><span class="trend">${trend}</span></div>`;
   }
 
-  // The limit each day really had while catching up (or building a buffer), as the app showed it on that day:
-  // worked out with everything as of that day. Only for the last 45 days (older days keep the normal limit).
-  // { date: limit } for the days that had one; today's comes from the live plan.
+  // The limit each day really had while catching up (or building a buffer), as the app showed it on that day.
+  // Each day is written down while it runs (see recompute). Days the app wasn't opened are worked out once, with
+  // everything as of that day, for the last 45 days; older ones keep the normal limit.
+  // { date: limit } for the days that had one.
   let limMemo = null;
   function realLimits() {
-    const key = saveSeq + '|' + today + '|' + autoOn() + '|' + L.num(state.settings.minDaily);
+    const key = saveSeq + '|' + today;
     if (limMemo && limMemo.key === key) return limMemo.map;
-    const map = {};
-    const keepL = ledger, keepT = today;
-    let from = L.addDays(keepT, -45);
+    const log = state.dayLimits || (state.dayLimits = {}), missing = [];
+    let from = L.addDays(today, -45);
     if (ledger.statsFrom > from) from = ledger.statsFrom;
-    try {
-      for (let d = from; d < keepT; d = L.addDays(d, 1)) {
-        today = d; ledger = L.buildLedger(state, d, ledgerOpts());
-        let cp = autoPlan();
-        // (the buffer's limits only from the day its current build or refill began: earlier days keep their
-        // own limit, so a refill set up today can't make yesterday look over)
-        const bfc = bufCfg(), from = bfc.builtOn && bfc.targetFrom ? bfc.targetFrom : bfc.began;
-        if (!cp && bfc.on && !bfc.waiting && from && from <= d) cp = bufferPlan(false);
-        if (cp && cp.today && !cp.done && !cp.today.holiday) map[d] = cp.today.limit;
-      }
-    } catch (e) { console.warn(e); } finally { ledger = keepL; today = keepT; }
-    const cp = catchPlan();
-    if (cp && cp.today && !cp.today.holiday) map[today] = cp.today.limit;
-    limMemo = { key, map };
+    for (let d = from; d < today; d = L.addDays(d, 1)) if (log[d] === undefined) missing.push(d);
+    if (missing.length) {
+      const keepL = ledger, keepT = today, opts = ledgerOpts();
+      try {
+        for (const d of missing) {
+          today = d; ledger = L.buildLedger(state, d, opts);
+          let cp = autoPlan();
+          // (the buffer's limits only from the day its current build or refill began: earlier days keep their
+          // own limit, so a refill set up today can't make yesterday look over)
+          const bfc = bufCfg(), since = bfc.builtOn && bfc.targetFrom ? bfc.targetFrom : bfc.began;
+          if (!cp && bfc.on && !bfc.waiting && since && since <= d) cp = bufferPlan(false);
+          log[d] = cp && cp.today && !cp.done && !cp.today.holiday ? cp.today.limit : null;
+        }
+      } catch (e) { console.warn(e); } finally { ledger = keepL; today = keepT; }
+      for (const d in log) if (d < L.addDays(today, -800)) delete log[d];
+      save();
+    }
+    const map = {};
+    for (const d in log) if (log[d] !== null && d <= today) map[d] = log[d];
+    limMemo = { key: saveSeq + '|' + today, map };
     return map;
   }
   // A day from daysInRange with the limit it really had (catch-up or buffer) instead of the normal one.
@@ -985,6 +1023,21 @@
     return `<div class="formula num">${money(ts.leftMorning)} left this morning ÷ ${n} ${hol ? 'budget ' : ''}day${n === 1 ? '' : 's'} = <b>${money(raw)}</b> a day${hol && n !== ts.daysLeft ? ' (holidays skipped)' : ''}${ts.waitBuf && !ts.catchTake ? ` + ${money(ts.waitBuf)} buffer = <b>${money(ts.dailyAllowance)}</b>` : ''}${ts.catchTake ? ` ${ts.catchTake < 0 ? '+' : '-'} ${money(Math.abs(ts.catchTake))} ${ts.catchAuto ? (ts.catchTake < 0 ? 'minimum' : 'catch-up') : modeOn() === 'buffer' ? 'buffer' : 'catch-up'} = <b>${money(ts.dailyAllowance)}</b>` : ''}</div>`;
   }
 
+  // Where this month's money comes from, and how today's budget follows from it (folded).
+  function allowanceHtml(ts, per) {
+    return `<details class="fold" id="alwFold"${ui.alwOpen ? ' open' : ''}><summary><span>How it adds up</span><span class="chev-s">▾</span></summary>
+        <div class="row"><span class="label">Income (net)${per.incomeExpected ? ' <span class="tag">expected</span>' : ''}</span><span class="num">${money(per.income)}</span></div>
+        ${per.invest && per.invest.profit ? `<div class="row"><span class="label small">of which investment profit</span><span class="num small good">+${money(per.invest.profit)}</span></div>` : ''}
+        ${per.advance > 0 ? `<div class="row"><span class="label small">of which advance received${per.incomeExpected ? ', ' + money(per.salaryToCome) + ' still to come' : ''}</span><span class="num small muted">${money(per.advance)}</span></div>` : ''}
+        <div class="row"><span class="label">Savings</span><span class="num">-${money(per.saving)}</span></div>
+        ${per.carryIn ? `<div class="row"><span class="label">${per.carryIn < 0 ? (per.pay && per.start > per.pay ? 'Paying back savings' : 'Overspend from last month') : 'Rollover from last month'}</span><span class="num ${per.carryIn < 0 ? 'bad' : 'good'}">${signed(per.carryIn)}</span></div>` : ''}
+        ${per.adjust ? `<div class="row"><span class="label">Rebalance</span><span class="num">${signed(per.adjust)}</span></div>` : ''}
+        ${per.reserve ? `<div class="row"><span class="label">Reserved</span><span class="num">${signed(per.reserve)}</span></div>` : ''}
+        ${Math.abs(L.num(per.bufIn) - L.num(per.bufDraw)) > 0.004 ? `<div class="row"><span class="label">Buffer</span><span class="num">${signed(L.r2(L.num(per.bufDraw) - L.num(per.bufIn)))}</span></div>` : ''}
+        <div class="row total"><span>Allowance</span><span class="num">${money(per.effective)}</span></div>
+        ${formulaHtml(ts)}</details>`;
+  }
+
   function weekendCount(x) {
     let n = 0;
     for (let d = x.from; d <= x.to; d = L.addDays(d, 1)) if (L.isWeekend(d)) n++;
@@ -1020,9 +1073,8 @@
     const spentPct = per.effective > 0 ? Math.min(1, per.spent / per.effective) : 1;
     const totalDays = L.diffDays(per.start, per.end) + 1;
     const pacePct = (L.diffDays(per.start, today) + 1) / totalDays;
-    const todays = state.expenses.filter((e) => e.date === today);
-    const log = txLog();
-    const recent = log.filter((x) => !(x.kind === 'expense' && x.e.date === today)).slice(0, 8);
+    const log = txLog(); // newest first: all of today's, at least 6
+    const recent = log.slice(0, Math.max(6, log.filter((x) => x.e.date >= today).length));
     const bank = state.settings.bank;
     const consentDays = bank.validUntil ? L.diffDays(today, bank.validUntil.slice(0, 10)) : null;
     const rebals = (state.adjustments || []).filter((a) => a.date >= per.start && a.date <= per.end).sort((a, b) => b.date.localeCompare(a.date));
@@ -1030,17 +1082,12 @@
     v.innerHTML = `
       ${per.incomeExpected ? `<div class="banner">${per.advance > 0 ? `Advance ${money(per.advance)} received. Still expecting ${money(per.salaryToCome)} of salary.` : `Using expected salary ${money(per.salaryToCome)} until you log this month's salary.`}</div>` : ''}
       ${waitingPay() ? `<div class="banner">Pay due ${dShort(L.periodFor(per.pay, state.settings.payDay || 1).next)}, not in yet. Using what's left, then the buffer, then savings (paid back after pay).</div>` : ''}
-      ${per.income === 0 ? `<div class="banner bad">No income logged for this period yet. Add it in Income.</div>` : ''}
+      ${per.income === 0 ? `<div class="banner bad">No income for this period yet. Tap + to add it.</div>` : ''}
       ${incomeSortBanner()}
       ${isIOS && !isStandalone() && !localStorage.getItem('budget.hideInstall') ? `<div class="banner" id="installTip"><b>Install on iPhone:</b> tap the Share button in Safari, then <b>Add to Home Screen</b>, and open CBudget from your home screen. Enter your data only there: the Safari tab and the home screen app keep separate data. <a href="#" id="hideTip">Hide</a></div>` : ''}
       ${!isOwner() && state.settings.startDate && !state.settings.backup.hasPassword ? `<div class="banner" id="pwTip"><b>Set a password</b> so you can get your budget back if you delete the app or change phone. <a href="#" id="pwSet">Set it</a></div>` : ''}
             ${consentDays !== null && consentDays <= 7 ? `<div class="banner bad">${esc(bankLabel())} connection expires in ${Math.max(0, consentDays)} days. Reconnect in Settings.</div>` : ''}
       ${heroHtml(ts, over)}
-
-      <div class="quick">
-        <button class="btn primary" id="qExp">+ Expense</button>
-        <button class="btn" id="qInc">+ Income</button>
-      </div>
 
       <div class="card">
         <h2>This month</h2>
@@ -1048,25 +1095,12 @@
         <div style="margin:10px 0 6px" class="bar"><i class="${spentPct >= 1 ? 'bad' : ''}" style="width:${(spentPct * 100).toFixed(1)}%"></i><span class="pace" style="left:${(pacePct * 100).toFixed(1)}%"></span></div>
         <div class="small muted" style="display:flex;justify-content:space-between"><span>Spent ${money(per.spent)} of ${money(per.effective)}</span><span>${ts.daysLeft} day${ts.daysLeft === 1 ? '' : 's'} left</span></div>
         ${investLineHtml(per)}
-        ${formulaHtml(ts)}
+        ${allowanceHtml(ts, per)}
         ${statusLine()}
       </div>
 
       ${reservesHtml()}
       ${catchupHtml(ts)}
-
-      <div class="card">
-        <h2>Monthly allowance</h2>
-        <div class="row"><span class="label">Income (net)${per.incomeExpected ? ' <span class="tag">expected</span>' : ''}</span><span class="num">${money(per.income)}</span></div>
-        ${per.invest && per.invest.profit ? `<div class="row"><span class="label small">of which investment profit</span><span class="num small good">+${money(per.invest.profit)}</span></div>` : ''}
-        ${per.advance > 0 ? `<div class="row"><span class="label small">of which advance received${per.incomeExpected ? ', ' + money(per.salaryToCome) + ' still to come' : ''}</span><span class="num small muted">${money(per.advance)}</span></div>` : ''}
-        <div class="row"><span class="label">Savings</span><span class="num">-${money(per.saving)}</span></div>
-        ${per.carryIn ? `<div class="row"><span class="label">${per.carryIn < 0 ? (per.pay && per.start > per.pay ? 'Paying back savings' : 'Overspend from last month') : 'Rollover from last month'}</span><span class="num ${per.carryIn < 0 ? 'bad' : 'good'}">${signed(per.carryIn)}</span></div>` : ''}
-        ${per.adjust ? `<div class="row"><span class="label">Rebalance</span><span class="num">${signed(per.adjust)}</span></div>` : ''}
-        ${per.reserve ? `<div class="row"><span class="label">Reserved</span><span class="num">${signed(per.reserve)}</span></div>` : ''}
-        ${Math.abs(L.num(per.bufIn) - L.num(per.bufDraw)) > 0.004 ? `<div class="row"><span class="label">Buffer</span><span class="num">${signed(L.r2(L.num(per.bufDraw) - L.num(per.bufIn)))}</span></div>` : ''}
-        <div class="row total"><span>Allowance</span><span class="num">${money(per.effective)}</span></div>
-      </div>
 
       <details class="card" id="rebalCard">
         <summary><h2>Rebalance</h2><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
@@ -1076,15 +1110,11 @@
         ${rebals.length ? `<div class="list" style="margin-top:12px">${rebals.map((a) => `<div class="row"><span class="label">${dShort(a.date)} · set to ${money(a.target)}</span><span><button class="btn ghost small rb-undo" data-id="${a.id}" style="padding:4px 10px;margin-left:6px">Undo</button></span></div>`).join('')}</div>` : ''}
       </details>
 
-      <div class="card">
-        <h2>Today</h2>
-        <div class="list">${todays.length ? todays.map((e) => itemRow(e, 'expense')).join('') : '<div class="empty">Nothing spent today</div>'}</div>
-      </div>
       ${recent.length ? `<div class="card"><h2>Transactions</h2><div class="list">${recent.map((x) => itemRow(x.e, x.kind)).join('')}</div>
         ${log.length > recent.length ? `<button class="btn ghost block" id="txAll" style="margin-top:10px">Show all ${log.length}</button>` : ''}</div>` : ''}
       ${vacationHtml()}
     `;
-    $('#qExp').onclick = () => openExpense(null);
+    const af = $('#alwFold', v); if (af) af.addEventListener('toggle', () => { ui.alwOpen = af.open; });
     const ta = $('#txAll'); if (ta) ta.onclick = () => openTxLog('all', 60);
     bindReserves(v);
     bindCatchup(v, ts);
@@ -1093,7 +1123,6 @@
     const ps = $('#pwSet'); if (ps) ps.onclick = (ev) => { ev.preventDefault(); openPasswordSheet(); };
     bindIncomeSortBanner(v);
     const ht = $('#hideTip'); if (ht) ht.onclick = (ev) => { ev.preventDefault(); try { localStorage.setItem('budget.hideInstall', '1'); } catch (e) {} $('#installTip').remove(); };
-    $('#qInc').onclick = () => openIncome(null);
     $('#vacCard').addEventListener('toggle', (e) => (ui.vacOpen = e.target.open));
     $('#vcAdd').onclick = () => {
       let a = $('#vcFrom').value, b = $('#vcTo').value;
@@ -1138,63 +1167,34 @@
   }
   function refreshStatus() { const el = $('#statusLine'); if (el) el.outerHTML = statusLine(); }
 
-  // ---------------- CALENDAR ----------------
-  function renderCalendar() {
-    const v = $('#view-calendar');
-    const base = L.parse(today);
-    let y = base.getUTCFullYear(), m = base.getUTCMonth() + ui.calOffset;
-    y += Math.floor(m / 12); m = ((m % 12) + 12) % 12;
-    const first = `${y}-${L.pad(m + 1)}-01`;
-    const last = `${y}-${L.pad(m + 1)}-${L.pad(L.daysInMonth(y, m))}`;
-    const days = Object.fromEntries(L.daysInRange(ledger, first, last, today).map((d) => [d.date, realDay(d)]));
-    const startDow = (L.parse(first).getUTCDay() + 6) % 7; // Monday first
-    let cells = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => `<div class="dow">${d}</div>`).join('');
-    for (let i = 0; i < startDow; i++) cells += '<div></div>';
+  // ---------------- CALENDAR (top of Stats) ----------------
+  // The days of one budget month: green under that day's limit, red over, orange when the buffer paid.
+  function calendarHtml(per, days) {
+    const byDate = Object.fromEntries(days.map((d) => [d.date, d]));
     // Investments are not spending or income: only their P&L counts (a gain as income, a loss as spending).
     const invOpenByDay = {};
     for (const e of ((ledger.invest && ledger.invest.exps) || [])) invOpenByDay[e.date] = (invOpenByDay[e.date] || 0) + L.num(e.amount);
-    const payDay = Math.min(state.settings.payDay, L.daysInMonth(y, m));
-    for (let d = 1; d <= L.daysInMonth(y, m); d++) {
-      const ds = `${y}-${L.pad(m + 1)}-${L.pad(d)}`;
+    let cells = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'].map((d) => `<div class="dow">${d}</div>`).join('');
+    for (let i = (L.parse(per.start).getUTCDay() + 6) % 7; i > 0; i--) cells += '<div></div>'; // Monday first
+    for (let ds = per.start; ds <= per.end; ds = L.addDays(ds, 1)) {
       const sp = (ledger.spentByDay[ds] || 0) + (fixedOn() ? (ledger.fixedByDay[ds] || 0) - (invOpenByDay[ds] || 0) + (ledger.more.paidByDay[ds] || 0) : 0);
-      const info = days[ds];
+      const info = byDate[ds], n = +ds.slice(8);
       let cls = 'day';
       if (ds === today) cls += ' today';
-      if (info && ds <= today) cls += info.diff > 0.005 ? ' over' : info.buf > 0 ? ' buf' : ' under'; // orange: the buffer paid what was over
-      if (d === payDay) cls += ' payday';
+      if (info && ds <= today) cls += info.diff > 0.005 ? ' over' : info.buf > 0 ? ' buf' : ' under';
       if (ledger.isHoliday && ledger.isHoliday(ds)) cls += ' holiday';
-      cells += `<div class="${cls}" data-date="${ds}"><span class="d">${d}</span><span class="s num">${sp ? fmtEUR0.format(Math.round(sp)) : ''}</span></div>`;
+      cells += `<div class="${cls}" data-date="${ds}"><span class="d">${n === 1 || ds === per.start ? dShort(ds) : n}</span><span class="s num">${sp >= 0.5 ? fmtEUR0.format(Math.round(sp)) : ''}</span></div>`;
     }
-    // The totals are for a budget month (pay day to pay day), not the calendar month: the one running now when
-    // this calendar month has today, else the one that starts in it. Same numbers as Payday to payday below.
-    const wins = payWindows();
-    const per = first <= today && today <= last ? wins.find((w) => w.isCurrent) : wins.find((w) => w.start >= first && w.start <= last) || wins.find((w) => w.from <= last && w.to >= first);
-    const pf = per ? windowFigures(per) : null;
-    // no buffer left and behind the even pace (today's spending included): how far over it you are
-    const overPace = per && per.isCurrent && !(L.num(ledger.bufferLeft) > 0.004) ? Math.max(0, L.r2(L.paceGap(ledger, today, today).gap)) : 0;
-    v.innerHTML = `
-      <div class="navrow"><button class="icon-btn" id="calPrev"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
-        <span class="lbl">${MONTHS_LONG[m]} ${y}</span>
-        <button class="icon-btn" id="calNext"><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>
-      ${fixedSwitchHtml()}
-      ${incomeSortBanner()}
-      <div class="card"><div class="cal">${cells}</div>
-        <div class="legend" style="margin-top:12px"><span><i style="background:#17291f"></i>Under daily budget</span><span><i style="background:#331a18"></i>Over</span><span><span style="color:var(--accent)">${SYM}</span> Pay day</span>${(state.settings.vacations || []).length ? '<span><i style="background:transparent;border:1px dashed #6ab8f2"></i>Holiday</span>' : ''}</div></div>
-      ${pf ? `<div class="small muted" style="text-align:center;margin:4px 0 -2px">${dShort(per.from)} to ${dShort(per.to)}</div>
-      <div class="stat-grid">
-        <div class="stat"><div class="k">Spent</div><div class="v num">${money(pf.spent)}</div></div>
-        ${fixedOn() ? `<div class="stat"><div class="k">Income</div><div class="v num good">${money(pf.income)}</div></div>` : `<div class="stat"><div class="k">PRSI</div><div class="v num ${pf.pri < 0 ? 'bad' : 'good'}">${money(pf.pri)}</div></div>`}
-        <div class="stat"><div class="k">${per.isCurrent ? 'Left' : 'Left over'}</div><div class="v num ${pf.left < 0 ? 'bad' : 'good'}">${signed(pf.left)}${pf.buf > 0.004 ? `<span class="kv-sub">${money(pf.buf)} in buffer</span>` : per.isCurrent && overPace > 0.004 ? `<span class="kv-sub bad">${money(overPace)} over even pace</span>` : ''}</div></div>
-      </div>` : ''}
-      ${payToPayHtml()}
-      <p class="small muted" style="text-align:center">Tap a day to see or add expenses.</p>`;
-    bindFixedSwitch(v);
-    bindIncomeSortBanner(v);
-    $('#calPrev').onclick = () => { ui.calOffset--; render(); };
-    $('#calNext').onclick = () => { ui.calOffset++; render(); };
-    $$('.cal .day', v).forEach((el) => el.addEventListener('click', () => openDay(el.dataset.date)));
+    return `<div class="card"><div class="cal">${cells}</div>${monthBoxesHtml(per)}</div>`;
   }
-
+  // Spent, income (or PRSI) and what's left of that month, and folded: how they add up.
+  function monthBoxesHtml(per) {
+    const w = payWindows().find((x) => x.start === per.start), f = w && windowFigures(w);
+    if (!f) return '';
+    return `<div style="height:8px"></div>${boxesHtml([['Spent', money(f.spent)], fixedOn() ? ['Income', money(f.income), 'good'] : ['PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good'],
+      [w.isCurrent ? 'Left' : 'Left over', `${signed(f.left)}${f.buf > 0.004 ? `<span class="kv-sub">${money(f.buf)} in buffer</span>` : ''}`, f.left < 0 ? 'bad' : 'good']])}
+      <details class="fold" id="p2pFold"${ui.p2pOpen ? ' open' : ''}><summary><span>How it adds up</span><span class="chev-s">▾</span></summary><div class="p2p-list">${windowLines(w, f)}</div></details>`;
+  }
 
   // Every budget month, newest first, with exactly the numbers the daily budget uses, so "Left" here is the
   // same money as on the Today page. A month runs pay day to pay day; an advance counts in the month it
@@ -1206,7 +1206,7 @@
   // ---- incoming money: income or not ----
   // Salary and advance always count as income; investment payouts count only by their P&L. Everything else
   // (transfers from people, cash put in at an ATM...) counts as income unless you sorted that payer out.
-  // The app asks about each new payer once (Today and Calendar show "Sort incoming money").
+  // The app asks about each new payer once (a line on Today and Stats).
   const incKey = (i) => window.Industry.brandKey(i.source) || String(i.source || '?').toUpperCase();
   const incomeSort = () => state.settings.incomeSort || (state.settings.incomeSort = {});
   const isPay = (i) => { const k = L.incomeKind(i); return k === 'salary' || k === 'advance'; };
@@ -1279,30 +1279,28 @@
     const savings = L.r2(per.saving);
     return { income, saving: savings, savings, pri, fresh, open, other, buf: bufNow, spent: fixedOn() ? spentAll : spentDaily, left };
   }
-  function payToPayHtml() {
-    const rows = [];
-    for (const w of payWindows().reverse()) {
-      const f = windowFigures(w);
-      const line = (k, v, cls) => `<div class="p2p-line"><span>${k}</span><b class="num ${cls || ''}">${v}</b></div>`;
-      const out = [];
-      if (Math.abs(f.open) > 0.004) out.push(line(f.open < 0 ? 'Overspent last month' : 'Buffer from last month', signed(f.open)));
-      if (fixedOn()) {
-        out.push(line('Income', money(f.income), 'good'));
-        if (f.savings > 0.004) out.push(line('Savings', signed(-f.savings)));
-        const rr = L.r2(f.other - f.savings);
-        if (Math.abs(rr) > 0.004) out.push(line('Reserves &amp; other', signed(-rr)));
-        out.push(line('Spent', money(f.spent)));
-      } else {
-        out.push(line('Income after rent &amp; reserves', signed(L.r2(f.fresh + f.savings))));
-        if (f.savings > 0.004) out.push(line('Savings', signed(-f.savings)));
-        out.push(line('PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good'));
-        out.push(line('Spent', money(f.spent)));
-      }
-      out.push(line(w.isCurrent ? 'Left' : 'Left over', signed(f.left), f.left < 0 ? 'bad' : 'good'));
-      if (f.buf > 0.004) out.push(line('of which in buffer', money(f.buf)));
-      rows.push(`<div class="p2p-row${w.isCurrent ? ' now' : ''}"><div class="p2p-when">${dShort(w.from)} to ${dShort(w.to)}${w.isCurrent ? ' <span class="tag">now</span>' : ''}</div>
-        <div class="p2p-list">${out.join('')}</div></div>`);
+  function windowLines(w, f) {
+    const line = (k, v, cls) => `<div class="p2p-line"><span>${k}</span><b class="num ${cls || ''}">${v}</b></div>`;
+    const out = [];
+    if (Math.abs(f.open) > 0.004) out.push(line(f.open < 0 ? 'Overspent last month' : 'Buffer from last month', signed(f.open)));
+    if (fixedOn()) {
+      out.push(line('Income', money(f.income), 'good'));
+      if (f.savings > 0.004) out.push(line('Savings', signed(-f.savings)));
+      const rr = L.r2(f.other - f.savings);
+      if (Math.abs(rr) > 0.004) out.push(line('Reserves &amp; other', signed(-rr)));
+    } else {
+      out.push(line('Income after rent &amp; reserves', signed(L.r2(f.fresh + f.savings))));
+      if (f.savings > 0.004) out.push(line('Savings', signed(-f.savings)));
+      out.push(line('PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good'));
     }
+    out.push(line('Spent', signed(-f.spent)));
+    out.push(line(`${w.isCurrent ? 'Left' : 'Left over'}${f.buf > 0.004 ? `, ${money(f.buf)} of it in buffer` : ''}`, signed(f.left), f.left < 0 ? 'bad' : 'good'));
+    return out.join('');
+  }
+  // Year view: every budget month of that year, newest first.
+  function payToPayHtml(year) {
+    const rows = payWindows().filter((w) => w.start.slice(0, 4) === year).reverse().map((w) => `<div class="p2p-row"><div class="p2p-when">${dShort(w.from)} to ${dShort(w.to)}${w.isCurrent ? ' <span class="tag">now</span>' : ''}</div>
+        <div class="p2p-list">${windowLines(w, windowFigures(w))}</div></div>`);
     return rows.length ? `<div class="card"><h2>Payday to payday</h2><div class="p2p">${rows.join('')}</div></div>` : '';
   }
 
@@ -1311,104 +1309,18 @@
     const inc = state.incomes.filter((e) => e.date === date);
     const info = realDay(L.daysInRange(ledger, date, date, today)[0]);
     openSheet(`<h3>${dLong(date)}</h3>
-      ${info ? `<div class="chips" style="margin-bottom:12px">${info.holiday ? '<span class="chip" style="color:#6ab8f2"><b>HOLIDAY</b></span>' : ''}<span class="chip">Daily budget <b class="num">${money(info.allow)}</b>${info.normalAllow !== undefined && Math.abs(info.normalAllow - info.allow) > 0.004 ? ` <span class="muted">(${info.allow < info.normalAllow ? 'catch-up' : 'minimum'})</span>` : ''}</span>
+      ${info ? `<div class="chips" style="margin-bottom:12px">${info.holiday ? '<span class="chip" style="color:#6ab8f2"><b>HOLIDAY</b></span>' : ''}<span class="chip">Daily budget <b class="num">${money(info.allow)}</b>${info.normalAllow !== undefined && Math.abs(info.normalAllow - info.allow) > 0.004 ? ` <span class="muted">(normal ${money(info.normalAllow)})</span>` : ''}</span>
         <span class="chip">Spent <b class="num">${money(info.spent)}</b></span>
         ${info.buf > 0 ? `<span class="chip buf"><b class="num">${money(info.buf)} from buffer</b></span>` : ''}
         ${info.buf > 0 && info.diff <= 0.005 ? '' : `<span class="chip ${info.diff > 0 ? 'bad' : 'good'}"><b class="num">${info.diff > 0 ? 'Over ' : 'Under '}${money(Math.abs(info.diff))}</b></span>`}</div>` : ''}
       <div class="list">${ex.map((e) => itemRow(e, 'expense')).join('')}${inc.map((e) => itemRow(e, 'income')).join('')}${!ex.length && !inc.length ? '<div class="empty">No entries</div>' : ''}</div>
-      <div class="actions"><button class="btn primary" id="dayAdd">+ Expense</button><button class="btn" id="dayInc">+ Income</button></div>`, (body) => {
+      <div class="actions"><button class="btn primary" id="dayAdd">+ Add</button></div>`, (body) => {
       bindItems(body);
       $('#dayAdd', body).onclick = () => openExpense(null, date);
-      $('#dayInc', body).onclick = () => openIncome(null, date);
     });
   }
 
-  // ---------------- INCOME / SALARY ----------------
-  function renderMoney() {
-    const v = $('#view-money');
-    const sal = state.settings.salary;
-    const per = ledger.current;
-    const list = state.incomes.slice().sort((a, b) => b.date.localeCompare(a.date));
-    const showCalc = state.settings.currency !== 'USD';
-    v.innerHTML = `
-      ${showCalc ? `<details class="card" id="calcCard" ${sal.gross ? '' : 'open'}>
-        <summary><h2>Salary calculator 2026</h2><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
-        <div class="field"><label>Gross monthly salary (bruto), €</label><input id="sGross" class="num" inputmode="decimal" value="${sal.gross || ''}" placeholder="e.g. 2000"></div>
-        <div class="toggle"><span>Tax book submitted (algas nodokļa grāmatiņa)</span><input type="checkbox" id="sBook" ${sal.taxBook ? 'checked' : ''}></div>
-        <div class="field-row">
-          <div class="field"><label>Dependents</label><input id="sDeps" inputmode="numeric" value="${sal.dependents || 0}"></div>
-          <div class="field"><label>Disability group</label><select id="sDis">
-            <option value="none" ${sal.disability === 'none' ? 'selected' : ''}>None</option>
-            <option value="I-II" ${sal.disability === 'I-II' ? 'selected' : ''}>I or II</option>
-            <option value="III" ${sal.disability === 'III' ? 'selected' : ''}>III</option></select></div>
-        </div>
-        <div id="calcOut"></div>
-        <div class="actions" style="margin-top:12px"><button class="btn" id="sExpected">Use as expected income</button><button class="btn primary" id="sLog">Log as income today</button></div>
-      </details>` : ''}
-
-      ${showCalc ? '' : `<details class="card" id="usCalcCard" ${state.settings.us.gross ? '' : 'open'}>
-        <summary><h2>Salary calculator 2026 (USA)</h2><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
-        ${usSalaryHtml()}
-        <div class="actions" style="margin-top:12px"><button class="btn primary" id="usExpected">Use as expected income</button></div>
-      </details>`}
-
-      <div class="card">
-        <h2>Add money received</h2>
-        <div class="field"><label>Amount (net, what arrived), ${SYM}</label><input id="iAmt" class="amount-input num" inputmode="decimal" placeholder="0,00"></div>
-        <div class="field-row">
-          <div class="field"><label>Source</label><select id="iSrc">${[['Salary', 'Salary (full / final)'], ['Advance', 'Salary advance (avanss)'], ['Bonus', 'Bonus'], ['Side job', 'Side job'], ['Gift', 'Gift'], ['Refund', 'Refund'], ['Other', 'Other']].map(([v, l]) => `<option value="${v}">${l}</option>`).join('')}</select></div>
-          <div class="field"><label>Date</label><input id="iDate" type="date" value="${today}"></div>
-        </div>
-        <button class="btn primary block" id="iAdd">Add income</button>
-      </div>
-
-      <div class="card">
-        <h2>Expected salary</h2>
-        <div class="toggle"><span>Use expected net salary when a month has no logged income</span><input type="checkbox" id="useExp" ${state.settings.useExpected ? 'checked' : ''}></div>
-        <div class="field"><label>Expected net per month, ${SYM}</label><input id="expNet" class="num" inputmode="decimal" value="${state.settings.expectedNet || ''}"></div>
-        ${per ? `<div class="small muted">This period (${dShort(per.start)} to ${dShort(per.end)}): ${money(((ledger.items && ledger.items.inc) || []).reduce((a, i) => (i.bdate >= per.start && i.bdate <= per.end ? a + L.num(i.amount) : a), 0))} logged.</div>` : ''}
-      </div>
-
-      <div class="card"><h2>Income history</h2><div class="list">${list.length ? list.slice(0, 40).map((e) => itemRow(e, 'income')).join('') : '<div class="empty">No income logged yet</div>'}</div></div>`;
-
-    const calc = () => {
-      sal.gross = L.num($('#sGross').value); sal.taxBook = $('#sBook').checked;
-      sal.dependents = parseInt($('#sDeps').value, 10) || 0; sal.disability = $('#sDis').value; save();
-      const r = L.salaryNet(sal.gross, sal);
-      $('#calcOut').innerHTML = `
-        <div class="row"><span class="label">Social insurance 10.5%</span><span class="num">-${money(r.vsaoi)}</span></div>
-        <div class="row"><span class="label">Tax free (non-taxable min + reliefs)</span><span class="num">${money(r.relief)}</span></div>
-        <div class="row"><span class="label">Income tax 25.5% on ${money(r.taxable)}</span><span class="num">-${money(r.iin)}</span></div>
-        <div class="row total"><span>Net (neto)</span><span class="num good" style="font-size:20px">${money(r.net)}</span></div>
-        ${r.annualExtra > 0 ? `<div class="row"><span class="label warn">Extra 7.5% on yearly income above 105 300 € (paid with annual declaration)</span><span class="num warn">-${money(r.annualExtra)}/yr</span></div>` : ''}
-        <div class="small muted" style="margin-top:6px">Effective deduction ${(r.effectiveRate * 100).toFixed(1)}% · employer total cost ${money(r.employerCost)}</div>`;
-      return r;
-    };
-    if (showCalc) {
-    ['#sGross', '#sDeps'].forEach((s) => $(s).addEventListener('input', calc));
-    ['#sBook', '#sDis'].forEach((s) => $(s).addEventListener('change', calc));
-    calc();
-    $('#sExpected').onclick = () => { state.settings.expectedNet = calc().net; state.settings.useExpected = true; save(); toast('Expected income set to ' + money(state.settings.expectedNet)); render(); };
-    $('#sLog').onclick = () => { const r = calc(); if (!r.net) return; state.incomes.push({ id: uid(), date: today, amount: r.net, source: 'Salary', kind: 'salary', note: 'From calculator' }); save(); toast('Logged ' + money(r.net)); render(); };
-    }
-    $('#iAdd').onclick = () => {
-      const amt = L.num($('#iAmt').value); if (amt <= 0) return toast('Enter an amount');
-      const src = $('#iSrc').value;
-      const kind = src === 'Salary' ? 'salary' : src === 'Advance' ? 'advance' : 'other';
-      state.incomes.push({ id: uid(), date: $('#iDate').value || today, amount: L.r2(amt), source: src, kind, note: '' }); save();
-      toast(kind === 'advance' ? 'Advance added' : 'Income added'); render();
-    };
-    if (!showCalc) {
-      const usCalc = bindUsSalary(v);
-      $('#usExpected').onclick = () => { const r = usCalc(); if (!r.gross) return toast('Enter salary and state'); state.settings.expectedNet = r.netMonth; state.settings.useExpected = true; save(); toast('Expected income set to ' + money(r.netMonth)); render(); };
-    }
-    $('#useExp').onchange = (e) => { state.settings.useExpected = e.target.checked; save(); recompute(); };
-    $('#expNet').onchange = (e) => { state.settings.expectedNet = L.num(e.target.value); save(); recompute(); };
-    bindItems(v);
-  }
-
   // ---------------- STATS ----------------
-  const chartAnim = () => (ui.animate ? { duration: 700, easing: 'easeOutCubic' } : false);
   // Rent & utilities switch for statistics and the calendar
   const fixedOn = () => state.settings.statsFixed !== false;
   const isFixedE = (e) => !!e.notDaily || window.Industry.isFixedExpense(e, state.settings.industry) || isInvestExp(e);
@@ -1418,13 +1330,13 @@
     if (t) t.onchange = () => {
       state.settings.statsFixed = t.checked; save();
       ui.animate = true; render(); ui.animate = false;
-      const nv = $('#view-' + ui.tab); nv.classList.remove('swap'); void nv.offsetWidth; nv.classList.add('swap');
+      const nv = $('#view-' + ui.tab); nv.classList.add('swap'); setTimeout(() => nv.classList.remove('swap'), 800);
     };
   }
-  function chartBase() {
+  function chartBase(anim) {
     const grid = css('--line'), muted = css('--muted');
     return {
-      responsive: true, maintainAspectRatio: false, animation: chartAnim(),
+      responsive: true, maintainAspectRatio: false, animation: anim ? { duration: 700, easing: 'easeOutCubic' } : false,
       interaction: { mode: 'index', intersect: false },
       plugins: { legend: { labels: { color: muted, boxWidth: 12, usePointStyle: true } },
         tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${money(c.parsed.y)}` } } },
@@ -1440,8 +1352,10 @@
 
   function renderStats() {
     const v = $('#view-stats');
+    ui.pendingCharts = null;
     if (!ledger.current) { v.innerHTML = '<div class="empty">Finish setup to see statistics.</div>'; return; }
-    let from, to, label, days, chart1;
+    Object.values(ui.charts).forEach((c) => c.destroy()); ui.charts = {};
+    let from, to, label, days, chart1, per = null;
     // What counts as spending on the charts: daily spending, payments from a paid reserve, and rent & utilities
     // when the switch is on. The switch adds the same amounts to spending and to the limit, so whether you're
     // over or under never depends on it.
@@ -1450,7 +1364,7 @@
     if (ui.statsMode === 'month') {
       const idx = Math.max(0, ledger.periods.length - 1 + ui.statsOffset);
       ui.statsOffset = idx - (ledger.periods.length - 1);
-      const per = ledger.periods[idx];
+      per = ledger.periods[idx];
       // the budget month: from its advance (or pay day) to the day before the next one
       from = per.start; to = per.end; label = `${dShort(from)} to ${dShort(per.end)}`;
       days = L.daysInRange(ledger, from, to, today);
@@ -1499,7 +1413,9 @@
         ] }
       };
     } else {
-      const y = L.parse(today).getUTCFullYear() + ui.statsOffset;
+      const firstY = +ledger.periods[0].start.slice(0, 4), nowY = +today.slice(0, 4);
+      ui.statsOffset = Math.max(firstY - nowY, Math.min(0, ui.statsOffset));
+      const y = nowY + ui.statsOffset;
       label = String(y);
       // One pair of bars per pay month that has data: what you spent and what that month allowed.
       const pers = ledger.periods.filter((p) => p.start.slice(0, 4) === String(y) && p.end >= ledger.statsFrom);
@@ -1534,7 +1450,6 @@
       };
     }
     days = days.map(realDay); // over / under against the limit each day really had (catch-up included)
-    const st = L.overUnderStats(days.filter((d) => d.date <= today));
     // Daily budget over time: the budget each day really had (catch-up and buffer included), with what was spent
     // that day. Month view: the last 30 days (up to today, or the shown month's end), a line where a month starts.
     // Holidays have no budget and are left out.
@@ -1547,19 +1462,17 @@
     const monthStarts = new Set(ledger.periods.map((p) => p.start));
     const limMarks = limDays.map((d, i) => (i > 0 && monthStarts.has(d.date) ? i : -1)).filter((i) => i > 0);
     const limVals = limDays.map((d) => L.r2(d.allow || 0));
-    const limHtml = limDays.length ? `<div class="card"><h2>Daily budget over time${ui.statsMode === 'month' ? ' <span class="muted small">last 30 days</span>' : ''}</h2><div class="chart-box"><canvas id="c5"></canvas></div>
-        ${boxesHtml([['Average', money(L.r2(limVals.reduce((a, x) => a + x, 0) / limVals.length))], ['Lowest', money(Math.min(...limVals))], ['Highest', money(Math.max(...limVals))]])}</div>` : '';
+    // (months already locked and older days use the same limits, so the colours above and these numbers agree)
+    const limHtml = limDays.length ? `<div class="card"><h2>Daily budget${ui.statsMode === 'month' ? ' <span class="muted small">last 30 days</span>' : ''}</h2><div class="chart-box"><canvas id="c5"></canvas></div>
+        ${boxesHtml([['Average', money(L.r2(limVals.reduce((a, x) => a + x, 0) / limVals.length))], ['Days under', String(limDays.filter((d) => d.diff <= 0.005).length), 'good'], ['Days over', String(limDays.filter((d) => d.diff > 0.005).length), 'bad'], limDays.some((d) => d.buf > 0) ? ['By buffer', String(limDays.filter((d) => d.buf > 0 && d.diff <= 0.005).length), 'orange'] : null])}</div>` : '';
     // (a transfer to a savings account isn't spending: it's never in where the money went)
     const statExp = state.expenses.filter((e) => !e.savingsAcc && (fixedOn() || !isFixedE(e)));
     const places = L.topPlaces(statExp, from > ledger.statsFrom ? from : ledger.statsFrom, to, state.settings.aliases, 0.01, window.Industry.brandKey);
-    const placeTotal = places.reduce((s, p) => s + p.total, 0);
     const palette = [css('--accent'), '#5fd3a0', '#6ab8f2', '#b48cf2', '#f2a65f', '#f26a9a', '#f5c35b', '#7ad1d8'];
     // as many distinct colours as there are shops; "Other" is grey
     const placeColor = (p, i) => (p.other ? '#5b6662' : i < palette.length ? palette[i] : `hsl(${Math.round((i * 137.5) % 360)}, 62%, 64%)`);
     // Spending by industry (built-in shop list plus your own sorting), for everyone with expenses
-    const sebUser = state.expenses.length > 0;
-    const inds = sebUser ? window.Industry.byIndustry(statExp, from > ledger.statsFrom ? from : ledger.statsFrom, to, state.settings.industry) : [];
-    const indTotal = inds.reduce((a, x) => a + x.total, 0);
+    const inds = window.Industry.byIndustry(statExp, from > ledger.statsFrom ? from : ledger.statsFrom, to, state.settings.industry);
     // Short-term investment: Still out = everything put in and not paid back yet (any time);
     // P&L so far = profit of the payouts in this range (only investments that were paid back)
     const invNote = (() => {
@@ -1572,15 +1485,21 @@
       return `<div class="inv-sub small"><div>Still out: <b class="num">${money(L.r2(open))}</b></div><div>P&amp;L so far: <b class="num ${pl < 0 ? 'bad' : 'good'}">${pl < 0 ? '-' : '+'}${money(Math.abs(pl))}</b></div></div>`;
     })();
 
+    const byInd = ui.whereMode === 'ind';
+    const where = byInd ? inds : places.map((x, i) => ({ name: x.other ? `${x.name} (${x.count} shops under 1%)` : x.name, total: x.total, color: placeColor(x, i) }));
+    const whereTotal = where.reduce((a, x) => a + x.total, 0) || 1;
+    const atFirst = per ? per === ledger.periods[0] : +label <= +ledger.periods[0].start.slice(0, 4);
     v.innerHTML = `
-      <div class="seg"><button data-m="month" class="${ui.statsMode === 'month' ? 'on' : ''}">Month</button><button data-m="year" class="${ui.statsMode === 'year' ? 'on' : ''}">Year</button></div>
-      ${fixedSwitchHtml()}
-      <div class="navrow"><button class="icon-btn" id="stPrev"><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+      <div class="seg" id="stSeg"><button data-m="month" class="${ui.statsMode === 'month' ? 'on' : ''}">Month</button><button data-m="year" class="${ui.statsMode === 'year' ? 'on' : ''}">Year</button></div>
+      <div class="navrow"><button class="icon-btn" id="stPrev" ${atFirst ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
         <span class="lbl">${label}</span>
         <button class="icon-btn" id="stNext" ${ui.statsOffset >= 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>
+      ${fixedSwitchHtml()}
+      ${incomeSortBanner()}
+      ${per ? calendarHtml(per, days) : payToPayHtml(label)}
       ${ledger.statsFrom > from ? `<div class="small muted" style="text-align:center">Statistics count from ${dLong(ledger.statsFrom)}</div>` : ''}
       <div class="card"><h2>Spending over time</h2><div class="chart-box"><canvas id="c1"></canvas></div>
-        ${(() => { // over the even pace (not caught up yet) shows instead of the buffer; otherwise the buffer:
+        ${ui.statsOffset < 0 ? '' : (() => { // over the even pace (not caught up yet) shows instead of the buffer; otherwise the buffer:
           // how much you're under the even pace (money the buffer holds is unspent money too, so it's part of it)
           const over = L.num(ledger.bufferLeft) > 0.004 ? 0 : Math.max(0, L.r2(L.paceGap(ledger, today, today).gap));
           if (over > 0.004) return boxesHtml([['Overspent', `${money(over)}<span class="kv-sub">over even pace</span>`, 'bad']]);
@@ -1588,41 +1507,37 @@
           return boxesHtml([['Buffer now', `${money(all)}<span class="kv-sub">under even pace</span>`, all > 0.004 ? 'orange' : '']]);
         })()}</div>
       ${limHtml}
-      <div class="card"><h2>Where the money went</h2>
-        ${places.length ? `<div class="chart-box pie"><canvas id="c2"></canvas></div>
-        <div class="list" style="margin-top:10px">${places.map((p, i) => `<div class="row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${placeColor(p, i)};margin-right:8px"></i>${esc(p.name)}${p.other ? ` <span class="muted small">(${p.count} shops under 1%)</span>` : ''}</span><span class="num">${money(p.total)} <span class="muted small">${((p.total / placeTotal) * 100).toFixed(0)}%</span></span></div>`).join('')}</div>`
+      <div class="card"><div class="card-head"><h2>Where the money went</h2><button class="btn small-btn" id="indSort">Sort shops</button></div>
+        <div class="seg" id="whSeg" style="margin-bottom:10px"><button data-w="ind" class="${byInd ? 'on' : ''}">Categories</button><button data-w="shop" class="${byInd ? '' : 'on'}">Shops</button></div>
+        ${where.length ? `<div class="chart-box pie"><canvas id="c2"></canvas></div>
+        <div class="list" style="margin-top:10px">${where.slice(0, ui.whereAll ? 999 : 6).map((x) => `<div class="row ${x.id === 'other' ? 'tappable' : ''}" data-ind="${x.id || ''}"><span><i class="sw" style="background:${x.color}"></i>${esc(x.name)}${x.id === 'other' ? ' <span class="tag">sort ›</span>' : ''}${x.id === 'invest' ? invNote : ''}</span><span class="num">${money(x.total)} <span class="muted small">${((x.total / whereTotal) * 100).toFixed(0)}%</span></span></div>`).join('')}</div>
+        ${where.length > 6 ? `<button class="link-btn" id="whAll">${ui.whereAll ? 'Show less' : `Show all ${where.length}`}</button>` : ''}`
         : '<div class="empty">No expenses in this range</div>'}
-      </div>
-      ${sebUser ? `<div class="card"><div class="card-head"><h2>Spending by industry</h2><div style="display:flex;gap:6px"><button class="btn small-btn" id="indSort">Sort shops</button><button class="btn small-btn" id="indExport">Export</button></div></div>
-        ${inds.length ? `<div class="chart-box pie"><canvas id="c4"></canvas></div>
-        <div class="list" style="margin-top:10px">${inds.map((x) => `<div class="row ${x.id === 'other' ? 'tappable' : ''}" data-ind="${x.id}"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${x.color};margin-right:8px"></i>${esc(x.name)}${x.id === 'other' ? ' <span class="tag">sort ›</span>' : ''}${x.id === 'invest' ? invNote : ''}</span><span class="num">${money(x.total)} <span class="muted small">${((x.total / indTotal) * 100).toFixed(0)}%</span></span></div>`).join('')}</div>`
-        : '<div class="empty">No expenses in this range</div>'}
-      </div>` : ''}
-      <div class="card"><h2>Daily budget: over / under</h2>
-        <div class="stat-grid" style="margin-bottom:12px">
-          <div class="stat"><div class="k">Average per day</div><div class="v num ${st.avgDiff > 0 ? 'bad' : 'good'}">${st.avgDiff > 0 ? 'Over ' : 'Under '}${money(Math.abs(st.avgDiff))}</div></div>
-          <div class="stat"><div class="k">Total vs budget</div><div class="v num ${st.pct > 0 ? 'bad' : 'good'}">${pct(st.pct)}</div></div>
-          <div class="stat"><div class="k">Days over</div><div class="v num bad">${st.overDays}</div></div>
-          <div class="stat"><div class="k">Days under</div><div class="v num good">${st.underDays}</div></div>
-          ${st.bufDays ? `<div class="stat"><div class="k">Paid by buffer</div><div class="v num" style="color:#ffa94d">${st.bufDays} day${st.bufDays === 1 ? '' : 's'}, ${money(st.bufUsed)}</div></div>` : ''}
-        </div>
-        <div class="chart-box"><canvas id="c3"></canvas></div>
-        <div class="small muted" style="margin-top:8px">Bars above zero = overspent that day's budget. Spent ${money(st.totalSpent)} vs planned ${money(st.totalAllow)} at even pace over ${st.days} days.</div>
       </div>`;
 
-    $$('.seg button', v).forEach((b) => (b.onclick = () => { ui.statsMode = b.dataset.m; ui.statsOffset = 0; render(); }));
+    $$('#stSeg button', v).forEach((b) => (b.onclick = () => { ui.statsMode = b.dataset.m; ui.statsOffset = 0; redrawStats(); }));
+    $$('#whSeg button', v).forEach((b) => (b.onclick = () => { ui.whereMode = b.dataset.w; ui.whereAll = false; redrawStats(); }));
+    const wa = $('#whAll', v); if (wa) wa.onclick = () => { ui.whereAll = !ui.whereAll; redrawStats(); };
+    $('#indSort', v).onclick = () => openClassify();
+    const ur = $('.row[data-ind="other"]', v); if (ur) ur.onclick = () => openClassify();
+    const pf = $('#p2pFold', v); if (pf) pf.addEventListener('toggle', () => { ui.p2pOpen = pf.open; });
+    const cal = $('.cal', v); if (cal) cal.onclick = (e) => { const d = e.target.closest('.day'); if (d) openDay(d.dataset.date); };
+    bindIncomeSortBanner(v);
     bindFixedSwitch(v);
-    $('#stPrev').onclick = () => { ui.statsOffset--; render(); };
-    $('#stNext').onclick = () => { if (ui.statsOffset < 0) { ui.statsOffset++; render(); } };
+    $('#stPrev').onclick = () => { ui.statsOffset--; redrawStats(); };
+    $('#stNext').onclick = () => { if (ui.statsOffset < 0) { ui.statsOffset++; redrawStats(); } };
 
-    const base1 = chartBase();
+    // The charts come right after the page is on screen, one at a time, so a tap never waits for them.
+    const anim = !!ui.animate, jobs = [];
+    ui.pendingCharts = jobs;
+    const base1 = chartBase(anim);
     base1.elements = { line: { spanGaps: false } };
     base1.scales.y.grace = '5%';
-    ui.charts.c1 = new Chart($('#c1'), Object.assign(chart1, { options: base1 }));
+    jobs.push(() => { ui.charts.c1 = new Chart($('#c1'), Object.assign(chart1, { options: base1 })); });
 
     if (limDays.length) {
-      const o5 = chartBase(); o5.elements = { line: { spanGaps: true } };
-      ui.charts.c5 = new Chart($('#c5'), {
+      const o5 = chartBase(anim); o5.elements = { line: { spanGaps: true } };
+      jobs.push(() => { ui.charts.c5 = new Chart($('#c5'), {
         data: { labels: limDays.map((d) => dShort(d.date)), datasets: [
           { type: 'line', label: 'Daily budget', data: limVals, borderColor: css('--bad'), backgroundColor: css('--bad'), pointRadius: lastDot, borderWidth: 2, stepped: 'middle', order: 0 },
           { type: 'bar', label: 'Spent', data: limDays.map((d) => L.r2(d.spent || 0)), backgroundColor: limDays.map((d) => (d.buf > 0.004 ? '#ffa94d' : d.spent > (d.allow || 0) + 0.004 ? css('--accent') : css('--accent-fill'))), borderRadius: 3, maxBarThickness: 18, order: 1 }
@@ -1640,44 +1555,30 @@
           }
           c.restore();
         } }]
-      });
+      }); });
     }
 
-    if (places.length) {
+    if (where.length) jobs.push(() => {
       ui.charts.c2 = new Chart($('#c2'), {
         type: 'doughnut',
-        data: { labels: places.map((p) => p.name), datasets: [{ data: places.map((p) => p.total), backgroundColor: places.map((p, i) => placeColor(p, i)), borderColor: css('--surface'), borderWidth: 3 }] },
-        options: { responsive: true, maintainAspectRatio: false, animation: ui.animate ? { duration: 700, easing: 'easeOutCubic', animateRotate: true } : false, cutout: '62%', plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${c.label}: ${money(c.parsed)}` } } } }
+        data: { labels: where.map((x) => x.name), datasets: [{ data: where.map((x) => x.total), backgroundColor: where.map((x) => x.color), borderColor: css('--surface'), borderWidth: 3 }] },
+        options: { responsive: true, maintainAspectRatio: false, animation: anim ? { duration: 700, easing: 'easeOutCubic', animateRotate: true } : false, cutout: '62%', onClick: (ev, els) => { if (els.length && where[els[0].index].id === 'other') openClassify(); }, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${c.label}: ${money(c.parsed)}` } } } }
       });
-    }
-
-    if (sebUser) {
-      $('#indExport').onclick = exportUnclassified;
-      $('#indSort').onclick = () => openClassify();
-      const ur = $('.row[data-ind="other"]', v); if (ur) ur.onclick = () => openClassify();
-      if (inds.length) ui.charts.c4 = new Chart($('#c4'), {
-        type: 'doughnut',
-        data: { labels: inds.map((x) => x.name), datasets: [{ data: inds.map((x) => x.total), backgroundColor: inds.map((x) => x.color), borderColor: css('--surface'), borderWidth: 3 }] },
-        options: { responsive: true, maintainAspectRatio: false, animation: ui.animate ? { duration: 700, easing: 'easeOutCubic', animateRotate: true } : false, cutout: '62%', onClick: (ev, els) => { if (els.length && inds[els[0].index].id === 'other') openClassify(); }, plugins: { legend: { display: false }, tooltip: { callbacks: { label: (c) => `${c.label}: ${money(c.parsed)}` } } } }
-      });
-    }
-
-    let labels3, data3;
-    if (ui.statsMode === 'month') {
-      const d3 = days.filter((d) => d.date <= today);
-      labels3 = d3.map((d) => dShort(d.date)); data3 = d3.map((d) => d.diff);
-    } else {
-      const byM = new Array(12).fill(null);
-      days.filter((d) => d.date <= today).forEach((d) => { const mm = L.parse(d.date).getUTCMonth(); byM[mm] = L.r2((byM[mm] || 0) + d.diff); });
-      labels3 = MONTHS; data3 = byM;
-    }
-    const o3 = chartBase(); o3.plugins.legend = { display: false };
-    o3.plugins.tooltip = { callbacks: { label: (c) => (c.parsed.y > 0 ? 'Over ' : 'Under ') + money(Math.abs(c.parsed.y)) } };
-    ui.charts.c3 = new Chart($('#c3'), {
-      type: 'bar',
-      data: { labels: labels3, datasets: [{ label: 'Difference', data: data3, backgroundColor: data3.map((x) => (x > 0 ? css('--bad') : css('--good'))), borderRadius: 4 }] },
-      options: o3
     });
+  }
+  // Only the Stats page changed (month, year, shops...): the budget itself is the same, so just draw it again.
+  function redrawStats() { const y = window.scrollY; renderStats(); drawCharts(); window.scrollTo(0, y); }
+  function drawCharts() {
+    const jobs = ui.pendingCharts;
+    if (!jobs || !jobs.length || jobs.running) return;
+    jobs.running = true;
+    const next = () => {
+      if (ui.pendingCharts !== jobs) return; // drawn again meanwhile
+      if (ui.tab !== 'stats') { jobs.running = false; return; } // left: go on when it's shown again
+      const j = jobs.shift(); if (j) j();
+      if (jobs.length) setTimeout(next, 0); else jobs.running = false;
+    };
+    requestAnimationFrame(() => setTimeout(next, 0));
   }
 
   // ---------------- GOAL ----------------
@@ -1687,7 +1588,6 @@
     if (needsSetup()) { v.innerHTML = '<div class="empty">Finish setup first.</div>'; return; }
     const acc = L.savingsAccounts(state, today);
     const g = L.projectGoal(ledger, s, acc);
-    const per = ledger.current;
     const hist = ledger.periods.slice().reverse();
     const reachTxt = g.reached ? 'Goal reached!' : g.never ? 'Set a monthly saving' : dLong(g.date);
     v.innerHTML = `
@@ -1700,25 +1600,20 @@
       </div>
       <div class="card"><h2>Savings accounts</h2>
         ${savingsSplitHtml(g, acc)}
-        ${acc.accounts.length ? acc.accounts.map((a) => `<div class="row tap" data-sacc="${a.id}"><span>${esc(a.name)} <span class="muted small">${a.apy}% a year, ${a.tax}% tax</span></span><span class="num">${money(a.balance)}${a.interest > 0.004 ? ` <span class="good small">+${money(a.interest)}</span>` : ''}</span></div>`).join('') : '<div class="small muted">Add up to 5 accounts with a yield. Their interest counts toward your goal.</div>'}
+        ${acc.accounts.length ? '' : '<div class="small muted">Add up to 5 accounts with a yield. Their interest counts toward your goal.</div>'}
         ${acc.accounts.length < 5 ? '<button class="link-btn" id="saAdd">+ Add account</button>' : ''}
       </div>
-      ${per ? `<div class="card"><h2>This month (live)</h2>
-        <div class="row"><span class="label">Planned saving</span><span class="num">${money(s.monthlySaving)}</span></div>
-        ${per.overspend > 0 ? `<div class="row"><span class="label">Overspend so far</span><span class="num bad">-${money(per.overspend)}</span></div>` : ''}
-        <div class="row total"><span>Saved this month</span><span class="num ${per.saved < s.monthlySaving ? 'bad' : 'good'}">${money(per.saved)}</span></div>
-        <div class="small muted" style="margin-top:6px">Whatever is left on ${dShort(per.end)} goes to savings. An overspend is taken from next month.</div>
-      </div>` : ''}
-      <div class="card"><h2>Goal settings</h2>
+      <details class="card" id="gSet" ${s.goal > 0 && !ui.gSetOpen ? '' : 'open'}><summary><h2>Goal settings</h2><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
         <div class="field"><label>Savings goal, ${SYM}</label><input id="gGoal" class="num" inputmode="decimal" value="${s.goal}"></div>
         <div class="field"><label>Save each month, ${SYM}</label><input id="gMonthly" class="num" inputmode="decimal" value="${s.monthlySaving}"></div>
         <div class="field"><label>Already saved before starting, ${SYM}</label><input id="gStart" class="num" inputmode="decimal" value="${s.startingSaved}"></div>
-      </div>
+      </details>
       <div class="card"><h2>History</h2><div class="table-wrap"><table class="hist num">
         <tr><th>Month</th><th>Saved</th></tr>
         ${hist.map((p) => `<tr><td>${dShort(p.start)} to ${dShort(p.end)}${p.isCurrent ? ' <span class="tag">now</span>' : ''}</td>${p.isCurrent ? `<td>${fmtEUR0.format(p.saved)}</td>` : `<td class="tap-cell ${p.savedFixed ? 'edited' : ''}" data-saved="${p.start}">${fmtEUR0.format(p.saved)}${p.savedFixed ? ' ✎' : ''}</td>`}</tr>`).join('')}
       </table></div><div class="small muted" style="margin-top:6px">Tap a past month's Saved to correct it.</div></div>`;
     const bind = (id, key) => ($(id).onchange = (e) => { s[key] = L.num(e.target.value); save(); render(); });
+    $('#gSet').addEventListener('toggle', (e) => (ui.gSetOpen = e.target.open));
     bind('#gGoal', 'goal'); bind('#gStart', 'startingSaved');
     v.querySelectorAll('[data-saved]').forEach((c) => (c.onclick = () => openSavedFix(c.dataset.saved)));
     v.querySelectorAll('[data-sacc]').forEach((c) => (c.onclick = () => openSavAcc(c.dataset.sacc)));
@@ -1786,13 +1681,13 @@
   function savingsSplitHtml(g, acc) {
     if (!acc.accounts.length) return '';
     const total = Math.max(0.01, L.num(g.saved));
-    const parts = acc.accounts.map((a, i) => ({ name: a.name, v: Math.max(0, a.balance), c: SAV_COLORS[i % 5] }));
+    const parts = acc.accounts.map((a, i) => ({ id: a.id, name: a.name, apy: a.apy, v: Math.max(0, a.balance), c: SAV_COLORS[i % 5] }));
     const inAcc = parts.reduce((x, p) => x + p.v, 0);
     const rest = Math.max(0, L.r2(total - inAcc));
     if (rest > 0.004) parts.push({ name: 'Not in an account', v: rest, c: 'var(--surface-2)' });
     const sum = Math.max(total, inAcc);
     const bar = `<div style="display:flex;height:14px;border-radius:7px;overflow:hidden;background:var(--surface-2);margin:4px 0 8px">${parts.map((p) => `<i style="width:${(p.v / sum * 100).toFixed(2)}%;background:${p.c}"></i>`).join('')}</div>`;
-    const legend = parts.map((p) => `<div class="row"><span><i style="display:inline-block;width:10px;height:10px;border-radius:3px;background:${p.c};margin-right:8px"></i>${esc(p.name)}</span><span class="num">${money(p.v)} <span class="muted small">${(p.v / sum * 100).toFixed(0)}%</span></span></div>`).join('');
+    const legend = parts.map((p) => `<div class="row ${p.id ? 'tappable' : ''}" ${p.id ? `data-sacc="${p.id}"` : ''}><span><i class="sw" style="background:${p.c}"></i>${esc(p.name)}${p.id ? ` <span class="muted small">${p.apy}% ›</span>` : ''}</span><span class="num">${money(p.v)} <span class="muted small">${(p.v / sum * 100).toFixed(0)}%</span></span></div>`).join('');
     // goal date with the yields against without them
     const plain = L.projectGoal(ledger, state.settings, null);
     let cmp = '';
@@ -1848,7 +1743,8 @@
     const isNew = !item;
     const e = item || { date: date || today, amount: '', place: '', note: '' };
     const locked = !isNew && inLockedMonth(item, 'e'); // a closed month counted it: amount and date stay
-    openSheet(`<h3>${isNew ? 'New expense' : 'Edit expense'}${e.bankId ? `<span class="tag">from ${esc(bankLabel())}</span>` : ''}</h3>
+    openSheet(`${isNew ? '' : `<h3>Edit expense${e.bankId ? `<span class="tag">from ${esc(bankLabel())}</span>` : ''}</h3>`}
+      ${isNew ? '<div class="seg" id="kindSeg" style="margin-bottom:12px"><button data-k="e" class="on">Expense</button><button data-k="i" class="">Income</button></div>' : ''}
       ${locked ? '<div class="small muted" style="margin:-4px 0 8px">Closed month: amount and date stay as counted.</div>' : ''}
       <div class="field"><input id="eAmt" class="amount-input num" inputmode="decimal" placeholder="0,00" value="${e.amount || ''}" ${locked ? 'disabled' : ''}></div>
       <div class="field"><label>Where</label><input id="ePlace" list="placeList" value="${esc(e.place)}" placeholder="Rimi, Circle K, Wolt…">
@@ -1868,7 +1764,8 @@
       <label class="toggle"><span>Not daily spending<span class="small muted" style="display:block">Comes off your money, never overspend or catch-up</span></span><input type="checkbox" id="eNotDaily" ${e.notDaily ? 'checked' : ''}></label>
       ${savAccs().length ? `<div class="field"><label>Transfer to savings</label><select id="eSavAcc"><option value="">No, a payment</option>${savAccs().map((a) => `<option value="${a.id}" ${e.savingsAcc === a.id ? 'selected' : ''}>${esc(a.name)} · ${a.apy}%</option>`).join('')}</select><div class="hint">Your saving moving into that account: not spending, and it earns the account's yield.</div></div>` : ''}
       <div class="actions">${isNew ? '' : '<button class="btn danger" id="eDel">Delete</button>'}<button class="btn primary" id="eSave">Save</button></div>`, (b) => {
-      setTimeout(() => isNew && $('#eAmt', b).focus(), 50);
+      const ks = $('#kindSeg [data-k="i"]', b); if (ks) ks.onclick = () => openIncome(null, date);
+      if (isNew) $('#eAmt', b).focus();
       $$('.place-suggest button', b).forEach((x) => (x.onclick = () => ($('#ePlace', b).value = x.dataset.p)));
       $('#eSave', b).onclick = () => {
         const amt = locked ? L.num(item.amount) : L.num($('#eAmt', b).value);
@@ -1907,7 +1804,8 @@
     const e = item || { date: date || today, amount: '', source: 'Salary', kind: 'salary', note: '' };
     const kind = e.kind || L.incomeKind(e);
     const locked = !isNew && inLockedMonth(item, 'i'); // a closed month counted it: amount, date and kind stay
-    openSheet(`<h3>${isNew ? 'New income' : 'Edit income'}${e.bankId ? `<span class="tag">from ${esc(bankLabel())}</span>` : ''}</h3>
+    openSheet(`${isNew ? '' : `<h3>Edit income${e.bankId ? `<span class="tag">from ${esc(bankLabel())}</span>` : ''}</h3>`}
+      ${isNew ? '<div class="seg" id="kindSeg" style="margin-bottom:12px"><button data-k="e" class="">Expense</button><button data-k="i" class="on">Income</button></div>' : ''}
       ${locked ? '<div class="small muted" style="margin:-4px 0 8px">Closed month: amount, date and kind stay as counted.</div>' : ''}
       <div class="field"><input id="nAmt" class="amount-input num" inputmode="decimal" placeholder="0,00" value="${e.amount || ''}" ${locked ? 'disabled' : ''}></div>
       <div class="field-row">
@@ -1924,7 +1822,8 @@
       <div class="actions">${isNew ? '' : '<button class="btn danger" id="nDel">Delete</button>'}<button class="btn primary" id="nSave">Save</button></div>`, (b) => {
       $('#nSrc', b).addEventListener('change', () => { const v = $('#nSrc', b).value.trim().toLowerCase(); if (v === 'advance') $('#nKind', b).value = 'advance'; else if (v === 'salary') $('#nKind', b).value = 'salary'; $('#nIncRow', b).hidden = $('#nKind', b).value !== 'other'; });
       $('#nKind', b).addEventListener('change', () => { $('#nIncRow', b).hidden = $('#nKind', b).value !== 'other'; });
-      setTimeout(() => isNew && $('#nAmt', b).focus(), 50);
+      const ks = $('#kindSeg [data-k="e"]', b); if (ks) ks.onclick = () => openExpense(null, date);
+      if (isNew) $('#nAmt', b).focus();
       $('#nSave', b).onclick = () => {
         const amt = locked ? L.num(item.amount) : L.num($('#nAmt', b).value);
         if (amt <= 0) return toast('Enter an amount');
@@ -2161,7 +2060,7 @@
     });
   }
 
-  // ---------------- US salary form (setup + Income tab) ----------------
+  // ---------------- US salary form (setup) ----------------
   function usSalaryHtml() {
     const u = state.settings.us;
     const states = window.USTax.stateList();
@@ -2208,18 +2107,19 @@
     const gap = ledger && ledger.current ? autoGap() : 0, w = ledger && ledger.current ? waived() : 0;
     const cp = ledger && ledger.current ? catchPlan() : null, auto = cp && cp.auto ? cp : null;
     const eta = !autoOn() ? 'off (Catch-up switch on Today)' : auto ? (auto.eta ? `${auto.etaDays} day${auto.etaDays === 1 ? '' : 's'} at ${money(minDaily())} a day, until ${dShort(auto.eta)}` : `not at ${money(minDaily())} a day: lower the minimum`) : 'nothing to catch up';
-    return `<h3 style="margin-top:22px">Overspend</h3>
+    return `<details class="fold" id="stOver"${ui.overOpen ? ' open' : ''}><summary><span>Overspend and catch-up</span><span class="chev-s">▾</span></summary>
       <div class="field"><label>Minimum daily budget, ${SYM}</label><input id="stMin" class="num" inputmode="decimal" value="${L.num(s.minDaily) > 0 ? s.minDaily : ''}" placeholder="${Math.floor(L.typicalDaily(ledger || {}) * 0.5) || ''}"><div class="hint">When you overspend, every day gets exactly this until it's caught up. The days needed are worked out from it.</div></div>
       <div class="row"><span class="label">Overspent (behind the even pace)</span><span class="num">${money(gap)}</span></div>
       ${w > 0.004 ? `<div class="row"><span class="label">Not catching up</span><span class="num">${money(Math.min(w, gap))}</span></div>` : ''}
       <div class="row"><span class="label">Catching up</span><span class="num">${eta}</span></div>
       ${gap > 0.004 || w > 0.004 ? `<div class="field" style="margin-top:8px"><label>Catch up only, ${SYM} (lower the overspend)</label><input id="stCatch" class="num" inputmode="decimal" value="${L.r2(Math.max(0, gap - w))}"></div>
       <div class="actions"><button class="btn" id="stErase">Erase overspend</button>${w > 0.004 ? '<button class="btn ghost" id="stUnerase">Catch up all of it</button>' : ''}</div>
-      <div class="hint">Erased or lowered overspend isn't caught up faster: it just lowers the rest of this month's days a little. It applies to this pay month only.</div>` : ''}`;
+      <div class="hint">Erased or lowered overspend isn't caught up faster: it just lowers the rest of this month's days a little. It applies to this pay month only.</div>` : ''}</details>`;
   }
   function bindOverspendSettings(b) {
     const s = state.settings;
     const per = ledger && ledger.current;
+    const od = $('#stOver', b); if (od) od.addEventListener('toggle', () => { ui.overOpen = od.open; });
     const reopen = () => { save(); render(); openSettings(); };
     const mi = $('#stMin', b); if (mi) mi.onchange = (e) => { s.minDaily = Math.max(0, L.num(e.target.value)); reopen(); };
     const setCatch = (x) => {
@@ -2242,11 +2142,14 @@
     const lastBk = bkmeta.lastOkMs ? `${dShort(L.todayStr(new Date(bkmeta.lastOkMs)))} ${new Date(bkmeta.lastOkMs).toTimeString().slice(0, 5)}` : 'never';
     openSheet(`<h3>Settings</h3>
       <div class="field"><label>Pay day</label><input id="stPay" inputmode="numeric" value="${s.payDay}"><div class="hint">A budget month starts on this day, or on the day its advance arrives (up to 15 days before).</div></div>
+      <div class="field"><label>Expected salary, ${SYM} <span class="muted">empty = off</span></label><input id="stExp" class="num" inputmode="decimal" value="${s.useExpected && L.num(s.expectedNet) > 0 ? s.expectedNet : ''}"><div class="hint">On: a month without its salary yet is planned with this. Off: only money that has arrived counts.</div></div>
+      <details class="fold"><summary><span>Start dates, opening carry, currency</span><span class="chev-s">▾</span></summary>
       <div class="field"><label>Budget start date</label><input id="stStart" type="date" value="${s.startDate || today}"><div class="hint">Months before this are ignored.</div></div>
       <div class="field"><label>Statistics start date</label><input id="stStats" type="date" value="${s.statsFrom || s.startDate || today}"><div class="hint">Days before this don't count in any graph or average.</div></div>
       <div class="field"><label>Opening carry, ${SYM} (negative = debt to make up)</label><input id="stCarry" inputmode="decimal" value="${s.openingCarry || 0}"></div>
-      ${overspendSettingsHtml()}
       <div class="field"><label>Currency</label><select id="stCur"><option value="EUR" ${s.currency === 'USD' ? '' : 'selected'}>Euro (€)</option><option value="USD" ${s.currency === 'USD' ? 'selected' : ''}>US dollar ($)</option></select></div>
+      </details>
+      ${overspendSettingsHtml()}
 
       <h3 style="margin-top:22px">Backup</h3>
       <div class="small ${bkmeta.error || bkmeta.conflict ? 'bad' : 'muted'}" style="margin-bottom:10px">${backupReady()
@@ -2272,7 +2175,7 @@
       ${liveSettingsHtml()}
       ${findSettingsHtml()}
       <h3 style="margin-top:22px">Categories</h3>
-      <div class="actions"><button class="btn" id="dSort">Sort shops into industries</button></div>
+      <div class="actions"><button class="btn" id="dSort">Sort shops</button><button class="btn ghost" id="dUns">Export unsorted</button></div>
       <h3 style="margin-top:22px">Data</h3>
       <div class="actions"><button class="btn" id="dExport">Export backup file</button><button class="btn" id="dImport">Import backup file</button></div>
       <input type="file" id="dFile" accept="application/json" hidden>
@@ -2286,9 +2189,10 @@
         save();
       };
       $('#stPay', b).onchange = (e) => { s.payDay = Math.min(31, Math.max(1, parseInt(e.target.value, 10) || 1)); save(); render(); };
-      $('#stStart', b).onchange = (e) => { s.startDate = e.target.value || today; save(); render(); };
+      $('#stStart', b).onchange = (e) => { s.startDate = e.target.value || today; state.dayLimits = {}; save(); render(); };
       $('#stStats', b).onchange = (e) => { s.statsFrom = e.target.value || s.startDate; save(); render(); };
       $('#stCarry', b).onchange = (e) => { s.openingCarry = L.num(e.target.value); save(); render(); };
+      $('#stExp', b).onchange = (e) => { s.expectedNet = L.num(e.target.value); s.useExpected = s.expectedNet > 0; save(); render(); };
       bindOverspendSettings(b);
       $('#stCur', b).onchange = (e) => { s.currency = e.target.value; setCurrency(); save(); render(); openSettings(); };
       $('#bkUrl', b).onchange = readBridge; $('#bkTok', b).onchange = readBridge;
@@ -2322,6 +2226,7 @@
       const ck = $('#bkCheck', b); if (ck) ck.onclick = async () => { const ok = await checkClaim(); toast(ok ? 'Connected' : 'Not finished yet'); if (ok) openSettings(); };
       bindLiveSettings(b);
       $('#dSort', b).onclick = () => openClassify();
+      $('#dUns', b).onclick = exportUnclassified;
       $('#dExport', b).onclick = exportData;
       $('#dImport', b).onclick = () => $('#dFile', b).click();
       $('#dFile', b).onchange = (e) => importData(e.target.files[0]);
@@ -3030,14 +2935,16 @@
   // Android back button (called by the native app): close panel, then go to Today, then exit.
   window.__onBack = function () {
     if (!$('#sheet').hidden) { closeSheet(); return true; }
-    if (ui.tab !== 'today') { ui.tab = 'today'; window.scrollTo(0, 0); render(); return true; }
+    if (ui.tab !== 'today') { showTab('today'); return true; }
     return false;
   };
 
   // ---------------- boot ----------------
   function boot() {
+    window.Industry.memo(true);
     setTimeout(findSync, 1500); // find my phone: the Android app learns where to look
-    $$('.tabbar button').forEach((b) => (b.onclick = () => { ui.tab = b.dataset.tab; window.scrollTo(0, 0); render(); }));
+    // the menu reacts on touch, not when the finger lifts (click stays for keyboards and screen readers)
+    $$('.tabbar button').forEach((b) => { b.addEventListener('pointerdown', () => showTab(b.dataset.tab)); b.onclick = () => showTab(b.dataset.tab); });
     $('#fab').onclick = () => (needsSetup() ? openOnboarding() : openExpense(null));
     $('#settingsBtn').onclick = openSettings;
     $('#sheetBackdrop').onclick = closeSheet;

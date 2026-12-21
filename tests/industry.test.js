@@ -85,3 +85,10 @@ console.log(`ok  ${n} statement merchants classified; ${I.INDUSTRIES.length} ind
   assert.strictEqual(I.classifyExpense(ex[2], cfg), 'groceries');
   console.log('move shop ok');
 }
+
+{ // the app's memory gives the same answers, and forgets when told to
+  const I = require('../js/industry.js'), a = require('assert'), cfg = { custom: [], map: {} };
+  I.memo(true); const before = I.classify('RIMI TEST', '', cfg); a.strictEqual(I.classify('RIMI TEST', '', cfg), before);
+  cfg.map[I.brandKey('RIMI TEST')] = 'home'; I.memo(); a.strictEqual(I.classify('RIMI TEST', '', cfg), 'home'); I.memo(false);
+  console.log('memo ok');
+}

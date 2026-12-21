@@ -688,6 +688,13 @@ t('savings account paid on the month\'s average balance (Citadele): many transfe
   const feb = L.savingsAccounts(st, '2026-03-01').accounts[0];
   near(feb.credited - jan.credited, (1910 + gross * 0.745) * 0.03 / 12 * 0.745, 'February earns on January\'s interest too', 0.01);
 });
+t('a buffer is never filled past its goal, even when an old payment gets smaller later', () => {
+  const mk = (amt) => ({ settings: { payDay: 17, monthlySaving: 0, startDate: '2026-10-17', statsFrom: '2026-10-17', buffer: { holds: [{ date: '2026-11-16', amount: 100, end: true, goal: 100 }, { date: '2026-11-18', amount: 40, end: true, goal: 100 }] } },
+    adjustments: [], reserves: [], incomes: [{ id: 's1', date: '2026-10-17', amount: 600, source: 'X', note: 'Darba alga' }, { id: 's2', date: '2026-11-17', amount: 900, source: 'X', note: 'Darba alga' }],
+    expenses: [{ id: 'e', date: '2026-11-01', amount: amt, place: 'Shop' }] });
+  near(L.buildLedger(mk(540), '2026-11-20').bufferLeft, 100, '60 then topped up with 40');
+  near(L.buildLedger(mk(400), '2026-11-20').bufferLeft, 100, 'the first one now fills it: no second top-up');
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----
