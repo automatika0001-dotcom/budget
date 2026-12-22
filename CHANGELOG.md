@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.56.2 (2026-12-22)
+- Charts: the names above a chart (Spent, Limit...) are much easier to hit.
+
 ## 1.56.1 (2026-12-22)
 - Daily budget chart: days far above the usual ones are cut with a gap in the bar and their real amount on top, so they don't flatten the rest.
 

@@ -1333,12 +1333,27 @@
       const nv = $('#view-' + ui.tab); nv.classList.add('swap'); setTimeout(() => nv.classList.remove('swap'), 800);
     };
   }
+  // The names above a chart (Spent, Limit...) are small to hit with a finger: anywhere in that strip counts for
+  // the nearest name, up to 28 px beside it.
+  function legendItemNear(lg, x, y) {
+    if (x < lg.left || x > lg.right || y < lg.top || y > lg.bottom) return null;
+    let best = null, bestD = 1e9;
+    lg.legendHitBoxes.forEach((h, i) => {
+      const dx = Math.max(h.left - x, 0, x - h.left - h.width), dy = Math.max(h.top - y, 0, y - h.top - h.height), d = dx + dy * 3; // same row first
+      if (dx <= 28 && d < bestD) { best = lg.legendItems[i]; bestD = d; }
+    });
+    return best;
+  }
+  if (window.Chart && window.Chart.register) window.Chart.register({ id: 'bigLegend', beforeEvent(ch) {
+    const lg = ch.legend;
+    if (lg && !lg.bigHit) { lg.bigHit = true; lg._getLegendItemAt = (x, y) => legendItemNear(lg, x, y); }
+  } });
   function chartBase(anim) {
     const grid = css('--line'), muted = css('--muted');
     return {
       responsive: true, maintainAspectRatio: false, animation: anim ? { duration: 700, easing: 'easeOutCubic' } : false,
       interaction: { mode: 'index', intersect: false },
-      plugins: { legend: { labels: { color: muted, boxWidth: 12, usePointStyle: true } },
+      plugins: { legend: { labels: { color: muted, boxWidth: 12, usePointStyle: true, padding: 16, font: { size: 13 } } },
         tooltip: { callbacks: { label: (c) => `${c.dataset.label}: ${money(c.parsed.y)}` } } },
       scales: {
         x: { grid: { display: false }, ticks: { color: muted, maxRotation: 0, autoSkip: true, maxTicksLimit: 8 } },
@@ -2918,7 +2933,7 @@
     window.__budget = {
       get state() { return state; }, get ledger() { return ledger; }, get today() { return today; }, L,
       render, recompute, save, uid, withCatchup, catchPlan, autoPlan, bufferPlan: () => bufferPlan(false), bufHaveLive, realLimits, realDay,
-      payWindows, windowFigures, countsAsIncome, setReserveStatus, waitingPay, isFixedE, bufCfg,
+      payWindows, legendItemNear, windowFigures, countsAsIncome, setReserveStatus, waitingPay, isFixedE, bufCfg,
     };
   }
 
