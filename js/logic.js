@@ -769,6 +769,26 @@
     return { byDay, today: t, debt: r2(debt), missing: r2(missing), done, eta: forecast && forecast.date, etaDays: forecast ? forecast.days : null, after: forecast ? forecast.after : null, availAfter: forecast ? forecast.availAfter : null, nextLimit, take };
   }
 
+  /**
+   * What the bank account should hold right now: what's left to spend, the buffer, money reserved and the savings
+   * still in it (all savings minus what was moved to savings accounts). An overspend already came off the savings,
+   * so a negative "left" isn't taken twice. An expected salary that hasn't arrived isn't in the account.
+   */
+  function accountBalance(ledger, state, today) {
+    const per = ledger.current;
+    if (!per) return null;
+    const left = Math.max(0, num(per.leftover)), buffer = num(ledger.bufferLeft);
+    const reserved = (state.reserves || []).reduce((a, r) => (r && r.date && r.date <= today && num(r.amount) > 0 && !(releaseDateOf(r) && releaseDateOf(r) <= today) ? a + num(r.amount) : a), 0);
+    const accs = ((state.settings && state.settings.savingsAccounts) || []).slice(0, 5), ids = new Set(accs.map((a) => a.id));
+    const sent = (state.expenses || []).reduce((a, e) => (e && !e.ignored && e.savingsAcc && ids.has(e.savingsAcc) && e.date <= today ? a + num(e.amount) : a), 0);
+    // money that was already in a savings account when it was added is part of your savings, but never more than
+    // the savings the app knows about
+    const opening = Math.min(accs.reduce((a, x) => a + Math.max(0, num(x.opening)), 0), Math.max(0, num(ledger.savedTotal) - sent));
+    const moved = sent + opening, savings = num(ledger.savedTotal) - moved;
+    const toCome = per.incomeExpected ? num(per.salaryToCome) : 0;
+    return { left: r2(left), buffer: r2(buffer), reserved: r2(reserved), savings: r2(savings), moved: r2(moved), toCome: r2(toCome), total: r2(left + buffer + reserved + savings - toCome) };
+  }
+
   /** Amount to store so that what's left to spend this period becomes `target`. */
   function rebalanceDelta(ledger, target) {
     const per = ledger.current;
@@ -1172,7 +1192,7 @@
   const api = {
     TAX2026, salaryNet, r2, num,
     pad, ymd, parse, addDays, diffDays, daysInMonth, todayStr, periodFor, periodForS, advanceShifts,
-    incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, chartBreak, todayStatus, daysInRange, overUnderStats, rebalanceDelta, projectGoal, savingsAccounts,
+    incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, chartBreak, todayStatus, daysInRange, overUnderStats, rebalanceDelta, accountBalance, projectGoal, savingsAccounts,
     cleanPlace, topPlaces, txId, mapTransaction, mergeStaleLinks, matchesIgnore, parseAmount, parsePaymentNotification, findDuplicateForBank, findDuplicateForLive, applyBankTransactions
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

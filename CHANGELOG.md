@@ -2,6 +2,10 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.57.0 (2026-12-22)
+- Rebalance: works with the full bank account balance instead of what's left to spend. Shows what should be in the account (left, buffer, reserved, savings still in it) and, while typing, the difference and the new left to spend.
+- Rebalance: money moved to savings accounts is not counted as being in the bank account.
+
 ## 1.56.2 (2026-12-22)
 - Charts: the names above a chart (Spent, Limit...) are much easier to hit.
 

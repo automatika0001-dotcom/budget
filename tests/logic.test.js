@@ -702,6 +702,16 @@ t('chart break: one huge day is cut, ordinary days are not', () => {
   assert.ok(cap >= 22 && cap <= 40, 'cap ' + cap);
   assert.strictEqual(L.chartBreak([0, 0], [0, 0]), null);
 });
+t('account balance: every euro in minus every euro out, moved savings included', () => {
+  const st = { settings: { payDay: 17, monthlySaving: 300, startDate: '2026-10-17', statsFrom: '2026-10-17', savingsAccounts: [{ id: 'a', name: 'S', apy: 3 }], buffer: { holds: [{ date: '2026-11-18', amount: 40 }] } }, adjustments: [],
+    reserves: [{ id: 'r', date: '2026-11-18', amount: 60 }, { id: 'q', date: '2026-11-01', amount: 30, releasedDate: '2026-11-05', cancelled: true }],
+    incomes: [{ id: 's1', date: '2026-10-17', amount: 1000, source: 'X', note: 'Darba alga' }, { id: 's2', date: '2026-11-17', amount: 1200, source: 'X', note: 'Darba alga' }],
+    expenses: [{ id: 'e', date: '2026-10-20', amount: 500, place: 'Shop' }, { id: 't', date: '2026-11-18', amount: 250, place: 'To savings', savingsAcc: 'a' }, { id: 'f', date: '2026-11-19', amount: 20, place: 'Shop' }] };
+  const a = L.accountBalance(L.buildLedger(st, '2026-11-20'), st, '2026-11-20');
+  near(a.total, 2200 - 500 - 250 - 20); near(a.moved, 250); near(a.savings, 550); near(a.reserved, 60); near(a.buffer, 40);
+  const st2 = JSON.parse(JSON.stringify(st)); st2.expenses.push({ id: 'g', date: '2026-11-20', amount: 1000, place: 'Big' });
+  near(L.accountBalance(L.buildLedger(st2, '2026-11-20'), st2, '2026-11-20').total, 430, 'overspent: not taken twice');
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

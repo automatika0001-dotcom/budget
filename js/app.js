@@ -1079,6 +1079,7 @@
     const consentDays = bank.validUntil ? L.diffDays(today, bank.validUntil.slice(0, 10)) : null;
     const rebals = (state.adjustments || []).filter((a) => a.date >= per.start && a.date <= per.end).sort((a, b) => b.date.localeCompare(a.date));
 
+    const acct = L.accountBalance(ledger, state, today);
     v.innerHTML = `
       ${per.incomeExpected ? `<div class="banner">${per.advance > 0 ? `Advance ${money(per.advance)} received. Still expecting ${money(per.salaryToCome)} of salary.` : `Using expected salary ${money(per.salaryToCome)} until you log this month's salary.`}</div>` : ''}
       ${waitingPay() ? `<div class="banner">Pay due ${dShort(L.periodFor(per.pay, state.settings.payDay || 1).next)}, not in yet. Using what's left, then the buffer, then savings (paid back after pay).</div>` : ''}
@@ -1104,10 +1105,17 @@
 
       <details class="card" id="rebalCard">
         <summary><h2>Rebalance</h2><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
-        <p class="small muted" style="margin-top:0">Set how much you really have left to spend until pay day (${dShort(per.next)}). Fixes differences with your bank. It is not counted as spending or income and doesn't show in statistics.</p>
-        <div class="field"><label>Actually left to spend, ${SYM}</label><input id="rbAmt" class="amount-input num" inputmode="decimal" placeholder="${fmtEUR0.format(Math.round(ts.remainingMonth))}"><div class="hint">The app currently thinks: ${money(ts.remainingMonth)}</div></div>
+        <p class="small muted" style="margin-top:0">Type what your bank account really has. The difference goes into what's left to spend, not into spending, income or statistics.</p>
+        <div class="field"><label>In your bank account now, ${SYM}</label><input id="rbAmt" class="amount-input num" inputmode="decimal" placeholder="${fmtEUR0.format(Math.round(acct.total))}"></div>
+        <div class="row"><span class="label">Left to spend</span><span class="num">${money(acct.left)}</span></div>
+        ${acct.buffer > 0.004 ? `<div class="row"><span class="label">Buffer</span><span class="num">${money(acct.buffer)}</span></div>` : ''}
+        ${acct.reserved > 0.004 ? `<div class="row"><span class="label">Reserved</span><span class="num">${money(acct.reserved)}</span></div>` : ''}
+        <div class="row"><span class="label">Savings in it${acct.moved > 0.004 ? `<span class="small" style="display:block">${money(acct.moved)} more is in savings accounts</span>` : ''}</span><span class="num">${money(acct.savings)}</span></div>
+        ${acct.toCome > 0.004 ? `<div class="row"><span class="label">Salary not in yet</span><span class="num">-${money(acct.toCome)}</span></div>` : ''}
+        <div class="row total"><span>Should be in the account</span><span class="num">${money(acct.total)}</span></div>
+        <div id="rbOut"></div>
         <button class="btn primary block" id="rbSet">Set balance</button>
-        ${rebals.length ? `<div class="list" style="margin-top:12px">${rebals.map((a) => `<div class="row"><span class="label">${dShort(a.date)} · set to ${money(a.target)}</span><span><button class="btn ghost small rb-undo" data-id="${a.id}" style="padding:4px 10px;margin-left:6px">Undo</button></span></div>`).join('')}</div>` : ''}
+        ${rebals.length ? `<div class="list" style="margin-top:12px">${rebals.map((a) => `<div class="row"><span class="label">${dShort(a.date)} · ${a.account !== undefined ? `account ${money(a.account)}` : `left set to ${money(a.target)}`}</span><span><button class="btn ghost small rb-undo" data-id="${a.id}" style="padding:4px 10px;margin-left:6px">Undo</button></span></div>`).join('')}</div>` : ''}
       </details>
 
       ${recent.length ? `<div class="card"><h2>Transactions</h2><div class="list">${recent.map((x) => itemRow(x.e, x.kind)).join('')}</div>
@@ -1134,15 +1142,21 @@
     $$('.vc-del', v).forEach((b) => (b.onclick = () => {
       state.settings.vacations = state.settings.vacations.filter((x) => x.id !== b.dataset.id); ui.vacOpen = true; save(); render(); toast('Holiday removed');
     }));
+    // typed account balance -> what's left to spend: the difference to what should be there goes on it
+    const leftFor = (typed) => L.r2(ts.remainingMonth + typed - acct.total);
+    $('#rbAmt').oninput = (e) => {
+      const raw = e.target.value.trim(), d = L.r2(L.num(raw) - acct.total);
+      $('#rbOut').innerHTML = raw === '' ? '' : boxesHtml([['Difference', signed(d), Math.abs(d) < 0.005 ? '' : d < 0 ? 'bad' : 'good'], ['Left becomes', money(leftFor(L.num(raw))), leftFor(L.num(raw)) < 0 ? 'bad' : '']]);
+    };
     $('#rbSet').onclick = () => {
       const raw = $('#rbAmt').value.trim();
-      if (raw === '') return toast('Enter how much you have left');
-      const target = L.num(raw);
+      if (raw === '') return toast('Enter what your account has');
+      const account = L.r2(L.num(raw)), target = leftFor(account);
       const delta = L.rebalanceDelta(ledger, target);
       if (Math.abs(delta) < 0.005) return toast('Already matches');
       const pc = ledger.current;
-      state.adjustments.push({ id: uid(), date: today, amount: delta, target: L.r2(target), bufNet: L.r2(L.num(pc.bufIn) - L.num(pc.bufDraw)) });
-      save(); render(); toast('Balance set to ' + money(target));
+      state.adjustments.push({ id: uid(), date: today, amount: delta, target: L.r2(target), account, bufNet: L.r2(L.num(pc.bufIn) - L.num(pc.bufDraw)) });
+      save(); render(); toast('Left to spend is now ' + money(target));
     };
     $$('.rb-undo', v).forEach((b) => (b.onclick = () => {
       state.adjustments = state.adjustments.filter((a) => a.id !== b.dataset.id); save(); render(); toast('Rebalance removed');
