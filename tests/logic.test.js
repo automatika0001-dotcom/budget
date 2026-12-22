@@ -722,6 +722,12 @@ t('refund notification finds the unbooked payment, never a booked one', () => {
   const st = { settings: { startDate: '2026-10-01', bank: { sessionId: 's', lastSync: '2026-12-22T10:00:00Z' } }, expenses: [e, { id: 'p', date: '2026-12-21', amount: 5, bankId: 'q', pending: true }, { id: 'k', date: '2026-12-10', amount: 9, bankId: 'z' }] };
   const n = L.notBooked(st, '2026-12-22'); assert.deepStrictEqual([n.missing.map((x) => x.id), n.waiting.map((x) => x.id)], [['a'], ['p']]);
 });
+t('a recategorised payment still follows the final bank amount; a typed amount stays', () => {
+  const run = (amount) => { const d = { expenses: [{ id: 'a', date: '2026-12-18', amount, place: 'CLOUDFLARE', bankPlace: 'CLOUDFLARE', bankId: 'h~2026-12-18~20.00~DBIT~CLOUDFLARE~~', pending: true, edited: true }], incomes: [], ignoredBankIds: [] };
+    L.applyBankTransactions(d, [{ bankId: 'f', date: '2026-12-19', amount: 20.6, dir: 'out', place: 'CLOUDFLARE', note: '' }], { start: '2026-12-01', from: '2026-12-10', withPending: true, newId: () => 'n' });
+    return d.expenses.map((e) => e.amount); };
+  assert.deepStrictEqual(run(20), [20.6]); assert.deepStrictEqual(run(19), [19]);
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

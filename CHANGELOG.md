@@ -2,6 +2,10 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.57.2 (2026-12-22)
+- Today: asks about a payment the bank never booked (over 5 days): remove it, or keep it as paid. Before, this was only inside the folded Rebalance card.
+- Bank sync: a reserved payment you only recategorised now takes the final amount when the bank books it (currency fees, for example). An amount you typed yourself stays.
+
 ## 1.57.1 (2026-12-22)
 - Refunds: a payment refunded before the bank booked it is removed (the phone's refund notification used to be skipped, so the payment stayed as spent). Refunds still in the notification log are fixed once. If its month is already closed, the money goes into this month.
 - Rebalance: shows payments the bank hasn't booked yet, and lists ones it never booked (over 5 days) with a Remove button.

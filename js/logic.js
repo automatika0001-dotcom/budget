@@ -1063,7 +1063,8 @@
     const sync = String(bk.lastSync).slice(0, 10), from = addDays(today, -60);
     for (const e of state.expenses || []) {
       if (!e || e.ignored || (e.bankId && !e.pending) || !e.date || e.date > today || e.date < from || e.date < (s.startDate || from)) continue;
-      (diffDays(e.date, sync) > 5 ? res.missing : res.waiting).push(e);
+      if (diffDays(e.date, sync) <= 5) res.waiting.push(e);
+      else if (!e.keptPaid) res.missing.push(e); // keptPaid: you said it was really paid
     }
     return res;
   }
@@ -1144,7 +1145,9 @@
           byBankId.delete(oldId); byBankId.set(m.bankId, was);
           if (oldId && oldId !== m.pendingRef) { data.ignoredBankIds.push(oldId); ignored.add(oldId); }
           was.bankId = m.bankId; delete was.pending; delete was.pendingLink;
-          if (!was.edited) was.amount = m.amount; // the date stays where the payment first showed up
+          // (edited can mean only its category: the amount is yours only when it differs from the reserved one)
+          const resAmt = /^h~[^~]*~([\d.]+)~/.exec(String(oldId || ''));
+          if (!was.edited || (resAmt && Math.abs(num(resAmt[1]) - num(was.amount)) <= 0.005)) was.amount = m.amount; // the date stays where the payment first showed up
           res.updated++; continue;
         }
       }

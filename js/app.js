@@ -1086,6 +1086,7 @@
       ${waitingPay() ? `<div class="banner">Pay due ${dShort(L.periodFor(per.pay, state.settings.payDay || 1).next)}, not in yet. Using what's left, then the buffer, then savings (paid back after pay).</div>` : ''}
       ${per.income === 0 ? `<div class="banner bad">No income for this period yet. Tap + to add it.</div>` : ''}
       ${incomeSortBanner()}
+      ${nb.missing.map((e) => `<div class="banner"><b>${esc(e.place || 'Payment')}, ${money(e.amount)}</b> (${dShort(e.date)}) was never booked by the bank. Was it cancelled?<div class="actions" style="margin-top:8px"><button class="btn small-btn nb-drop" data-id="${e.id}">Yes, remove</button><button class="btn ghost small-btn nb-keep" data-id="${e.id}">No, it was paid</button></div></div>`).join('')}
       ${isIOS && !isStandalone() && !localStorage.getItem('budget.hideInstall') ? `<div class="banner" id="installTip"><b>Install on iPhone:</b> tap the Share button in Safari, then <b>Add to Home Screen</b>, and open CBudget from your home screen. Enter your data only there: the Safari tab and the home screen app keep separate data. <a href="#" id="hideTip">Hide</a></div>` : ''}
       ${!isOwner() && state.settings.startDate && !state.settings.backup.hasPassword ? `<div class="banner" id="pwTip"><b>Set a password</b> so you can get your budget back if you delete the app or change phone. <a href="#" id="pwSet">Set it</a></div>` : ''}
             ${consentDays !== null && consentDays <= 7 ? `<div class="banner bad">${esc(bankLabel())} connection expires in ${Math.max(0, consentDays)} days. Reconnect in Settings.</div>` : ''}
@@ -1161,6 +1162,13 @@
       state.adjustments.push({ id: uid(), date: today, amount: delta, target: L.r2(target), account, bufNet: L.r2(L.num(pc.bufIn) - L.num(pc.bufDraw)) });
       save(); render(); toast('Left to spend is now ' + money(target));
     };
+    $$('.nb-drop', v).forEach((b) => (b.onclick = () => {
+      const e = state.expenses.find((x) => x.id === b.dataset.id); if (!e) return;
+      dropPayments([e]); save(); render(); toast('Removed ' + money(e.amount));
+    }));
+    $$('.nb-keep', v).forEach((b) => (b.onclick = () => {
+      const e = state.expenses.find((x) => x.id === b.dataset.id); if (e) { e.keptPaid = true; save(); render(); }
+    }));
     $$('.rb-drop', v).forEach((b) => (b.onclick = () => {
       const e = state.expenses.find((x) => x.id === b.dataset.id); if (!e) return;
       if (!confirm(`Remove ${e.place || 'payment'}, ${money(e.amount)}? Only do this if the money never left your account.`)) return;
