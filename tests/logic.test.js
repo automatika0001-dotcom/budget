@@ -712,6 +712,16 @@ t('account balance: every euro in minus every euro out, moved savings included',
   const st2 = JSON.parse(JSON.stringify(st)); st2.expenses.push({ id: 'g', date: '2026-11-20', amount: 1000, place: 'Big' });
   near(L.accountBalance(L.buildLedger(st2, '2026-11-20'), st2, '2026-11-20').total, 430, 'overspent: not taken twice');
 });
+t('refund notification finds the unbooked payment, never a booked one', () => {
+  const ev = { title: 'BOLT.EUO1', text: '-\u20ac17.90 was refunded to SEB Mastercard Debit' }, r = L.parseRefundNotification(ev);
+  near(r.amount, 17.9); assert.strictEqual(L.parsePaymentNotification(ev), null);
+  const e = { id: 'a', date: '2026-12-15', amount: 17.9, place: 'BOLT.EUO1', liveId: 'x' };
+  assert.strictEqual(L.findRefunded([e], r, '2026-12-15'), e);
+  assert.strictEqual(L.findRefunded([Object.assign({}, e, { bankId: 'b' })], r, '2026-12-15'), null);
+  assert.strictEqual(L.findRefunded([Object.assign({}, e, { place: 'Rimi' })], r, '2026-12-15'), null);
+  const st = { settings: { startDate: '2026-10-01', bank: { sessionId: 's', lastSync: '2026-12-22T10:00:00Z' } }, expenses: [e, { id: 'p', date: '2026-12-21', amount: 5, bankId: 'q', pending: true }, { id: 'k', date: '2026-12-10', amount: 9, bankId: 'z' }] };
+  const n = L.notBooked(st, '2026-12-22'); assert.deepStrictEqual([n.missing.map((x) => x.id), n.waiting.map((x) => x.id)], [['a'], ['p']]);
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

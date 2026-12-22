@@ -1035,6 +1035,39 @@
     return { amount, place: (place || 'Card payment').slice(0, 60) };
   }
 
+  /** A "€17.90 was refunded" notification -> { amount, place }, or null. */
+  function parseRefundNotification(ev) {
+    const title = String(ev.title || '').trim(), text = String(ev.text || '').trim();
+    if (!/refund|reversed|atmaks|atgriez/i.test(title + ' ' + text) || /declin|noraid|atteikt/i.test(title + ' ' + text)) return null;
+    const m = text.match(AMOUNT_RE) || title.match(AMOUNT_RE), amount = m ? parseAmount(m[2] || m[3]) : 0;
+    return amount > 0 ? { amount, place: title } : null;
+  }
+
+  /**
+   * The payment a refund cancels: same shop and amount, logged from the phone in the 14 days before, and not booked
+   * by the bank. (A booked one stays: the bank then sends the refund as money in.)
+   */
+  function findRefunded(expenses, r, date) {
+    const shop = (s) => String(s || '').toLowerCase().replace(/[^a-z0-9]+/g, '');
+    return (expenses || []).filter((e) => !e.ignored && !e.refunded && e.liveId && (!e.bankId || e.pending) && Math.abs(num(e.amount) - r.amount) <= 0.005 &&
+      e.date <= date && diffDays(e.date, date) <= 14 && [e.place, e.bankPlace].some((x) => shop(x) && shop(x) === shop(r.place))).pop() || null;
+  }
+
+  /**
+   * Payments the bank hasn't booked. waiting: recent ones, normal. missing: over 5 days old at the last sync and
+   * still not booked, so most likely cancelled (or paid from another account).
+   */
+  function notBooked(state, today) {
+    const s = state.settings || {}, bk = s.bank || {}, res = { waiting: [], missing: [] };
+    if (!bk.sessionId || !bk.lastSync) return res;
+    const sync = String(bk.lastSync).slice(0, 10), from = addDays(today, -60);
+    for (const e of state.expenses || []) {
+      if (!e || e.ignored || (e.bankId && !e.pending) || !e.date || e.date > today || e.date < from || e.date < (s.startDate || from)) continue;
+      (diffDays(e.date, sync) > 5 ? res.missing : res.waiting).push(e);
+    }
+    return res;
+  }
+
   /**
    * Find an expense already logged (live from a notification, or typed by hand) that is the same
    * purchase as a bank transaction: same amount, within 3 days, not yet linked to the bank.
@@ -1141,6 +1174,7 @@
       const before = data.expenses.length;
       data.expenses = data.expenses.filter((e) => {
         if (!(e.pending && e.bankId && e.date >= o.from && !seenPending.has(e.bankId))) return true;
+        if (e.refunded) return false;
         if (e.edited) return true;
         if (e.pendingLink) { delete e.pending; delete e.pendingLink; delete e.bankId; delete e.bankPlace; return true; }
         return false;
@@ -1193,7 +1227,7 @@
     TAX2026, salaryNet, r2, num,
     pad, ymd, parse, addDays, diffDays, daysInMonth, todayStr, periodFor, periodForS, advanceShifts,
     incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, chartBreak, todayStatus, daysInRange, overUnderStats, rebalanceDelta, accountBalance, projectGoal, savingsAccounts,
-    cleanPlace, topPlaces, txId, mapTransaction, mergeStaleLinks, matchesIgnore, parseAmount, parsePaymentNotification, findDuplicateForBank, findDuplicateForLive, applyBankTransactions
+    cleanPlace, topPlaces, txId, mapTransaction, mergeStaleLinks, matchesIgnore, parseAmount, parsePaymentNotification, parseRefundNotification, findRefunded, notBooked, findDuplicateForBank, findDuplicateForLive, applyBankTransactions
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.BudgetLogic = api;

@@ -1079,7 +1079,8 @@
     const consentDays = bank.validUntil ? L.diffDays(today, bank.validUntil.slice(0, 10)) : null;
     const rebals = (state.adjustments || []).filter((a) => a.date >= per.start && a.date <= per.end).sort((a, b) => b.date.localeCompare(a.date));
 
-    const acct = L.accountBalance(ledger, state, today);
+    const acct = L.accountBalance(ledger, state, today), nb = L.notBooked(state, today);
+    const waitSum = L.r2(nb.waiting.reduce((a, e) => a + L.num(e.amount), 0));
     v.innerHTML = `
       ${per.incomeExpected ? `<div class="banner">${per.advance > 0 ? `Advance ${money(per.advance)} received. Still expecting ${money(per.salaryToCome)} of salary.` : `Using expected salary ${money(per.salaryToCome)} until you log this month's salary.`}</div>` : ''}
       ${waitingPay() ? `<div class="banner">Pay due ${dShort(L.periodFor(per.pay, state.settings.payDay || 1).next)}, not in yet. Using what's left, then the buffer, then savings (paid back after pay).</div>` : ''}
@@ -1113,9 +1114,11 @@
         <div class="row"><span class="label">Savings in it${acct.moved > 0.004 ? `<span class="small" style="display:block">${money(acct.moved)} more is in savings accounts</span>` : ''}</span><span class="num">${money(acct.savings)}</span></div>
         ${acct.toCome > 0.004 ? `<div class="row"><span class="label">Salary not in yet</span><span class="num">-${money(acct.toCome)}</span></div>` : ''}
         <div class="row total"><span>Should be in the account</span><span class="num">${money(acct.total)}</span></div>
+        ${waitSum > 0.004 ? `<div class="row"><span class="label">Not booked by the bank yet<span class="small" style="display:block">Already taken off above. If your bank still counts it, it shows ${money(acct.total + waitSum)}</span></span><span class="num">${money(waitSum)}</span></div>` : ''}
+        ${nb.missing.length ? `<div class="small bad" style="margin-top:10px">Never booked by the bank, maybe cancelled:</div>${nb.missing.map((e) => `<div class="row" style="align-items:center"><span class="label">${esc(e.place || 'Payment')}<span class="small" style="display:block">${dShort(e.date)} · ${money(e.amount)}</span></span><button class="btn ghost small-btn rb-drop" data-id="${e.id}">Remove</button></div>`).join('')}` : ''}
         <div id="rbOut"></div>
         <button class="btn primary block" id="rbSet">Set balance</button>
-        ${rebals.length ? `<div class="list" style="margin-top:12px">${rebals.map((a) => `<div class="row"><span class="label">${dShort(a.date)} · ${a.account !== undefined ? `account ${money(a.account)}` : `left set to ${money(a.target)}`}</span><span><button class="btn ghost small rb-undo" data-id="${a.id}" style="padding:4px 10px;margin-left:6px">Undo</button></span></div>`).join('')}</div>` : ''}
+        ${rebals.length ? `<div class="list" style="margin-top:12px">${rebals.map((a) => `<div class="row"><span class="label">${dShort(a.date)} · ${a.refund ? `${esc(a.refund)} back ${money(a.amount)}` : a.account !== undefined ? `account ${money(a.account)}` : `left set to ${money(a.target)}`}</span><span><button class="btn ghost small rb-undo" data-id="${a.id}" style="padding:4px 10px;margin-left:6px">Undo</button></span></div>`).join('')}</div>` : ''}
       </details>
 
       ${recent.length ? `<div class="card"><h2>Transactions</h2><div class="list">${recent.map((x) => itemRow(x.e, x.kind)).join('')}</div>
@@ -1158,6 +1161,11 @@
       state.adjustments.push({ id: uid(), date: today, amount: delta, target: L.r2(target), account, bufNet: L.r2(L.num(pc.bufIn) - L.num(pc.bufDraw)) });
       save(); render(); toast('Left to spend is now ' + money(target));
     };
+    $$('.rb-drop', v).forEach((b) => (b.onclick = () => {
+      const e = state.expenses.find((x) => x.id === b.dataset.id); if (!e) return;
+      if (!confirm(`Remove ${e.place || 'payment'}, ${money(e.amount)}? Only do this if the money never left your account.`)) return;
+      dropPayments([e]); save(); render(); toast('Removed ' + money(e.amount));
+    }));
     $$('.rb-undo', v).forEach((b) => (b.onclick = () => {
       state.adjustments = state.adjustments.filter((a) => a.id !== b.dataset.id); save(); render(); toast('Rebalance removed');
     }));
@@ -2865,14 +2873,46 @@
   const liveAvailable = () => !!(AB() && AB().peekPaymentEvents);
   const liveAccess = () => { try { return liveAvailable() && AB().hasNotificationAccess(); } catch (e) { return false; } };
 
+  // Remove payments that never left the bank account. If you already rebalanced with them counted, the account
+  // was right after that, so the rebalance gives the same amount back and the total stays what you typed.
+  // A closed month keeps its totals, so money coming back from one goes into this month.
+  // (justNow: the refund came after any rebalance, so it is new money in the account)
+  function dropPayments(list, justNow) {
+    const ids = new Set(list.map((e) => e.id)), last = list.reduce((a, e) => (e.date > a ? e.date : a), '');
+    const total = () => { const a = L.accountBalance(ledger, state, today); return a ? a.total : 0; };
+    recompute();
+    const before = total();
+    state.expenses = state.expenses.filter((e) => !ids.has(e.id));
+    recompute();
+    const per = ledger.current, adj = per && state.adjustments.filter((a) => a.account !== undefined && a.date > last && a.date >= per.start && a.date <= per.end).pop();
+    const back = L.r2(list.reduce((a, e) => a + L.num(e.amount), 0) - (total() - before));
+    if ((justNow || !adj) && per && Math.abs(back) > 0.004) { state.adjustments.push({ id: uid(), date: today, amount: back, refund: list.map((e) => e.place || 'Payment').join(', ').slice(0, 60) }); recompute(); }
+    if (adj && !justNow) { const d = L.r2(total() - before); adj.target = L.r2(L.num(adj.target) - d); adj.amount = L.r2(L.num(adj.amount) - d); recompute(); }
+  }
+  // once: refunds the phone already reported, back when they were skipped
+  function fixOldRefunds() {
+    if (state.settings.refundFix1) return;
+    state.settings.refundFix1 = true;
+    const gone = [];
+    for (const l of state.liveLog || []) {
+      const r = L.parseRefundNotification(l), e = r && L.findRefunded(state.expenses.filter((x) => !gone.includes(x)), r, L.todayStr(new Date(l.time)));
+      if (e) { gone.push(e); l.result = 'refunded, payment removed'; }
+    }
+    if (gone.length) dropPayments(gone);
+    save();
+    if (gone.length) { render(); toast(`Removed ${gone.length} refunded payment${gone.length === 1 ? '' : 's'}: ${money(gone.reduce((a, e) => a + L.num(e.amount), 0))}`, 5000); }
+  }
+
   function processLive(fromNotification) {
-    if (!liveAvailable() || !state.settings.startDate) return;
+    if (!state.settings.startDate) return;
+    fixOldRefunds();
+    if (!liveAvailable()) return;
     let events = [];
     try { events = JSON.parse(AB().peekPaymentEvents() || '[]'); } catch (e) { return; }
     if (!events.length) return;
     const seen = new Set(state.liveSeen);
     const done = [];
-    let lastAdded = null, addedCount = 0;
+    let lastAdded = null, addedCount = 0, refunded = null;
     for (const ev of events) {
       done.push(ev.id);
       if (seen.has(ev.id)) continue;
@@ -2881,7 +2921,14 @@
       const date = L.todayStr(t);
       const parsed = state.settings.liveEnabled ? L.parsePaymentNotification(ev) : null;
       let result = 'not a payment';
-      if (!state.settings.liveEnabled) result = 'live payments off';
+      const refund = state.settings.liveEnabled && !parsed ? L.parseRefundNotification(ev) : null;
+      if (refund) {
+        const e = L.findRefunded(state.expenses, refund, date);
+        // still reserved at the bank: goes when the bank drops it, so a sync before that doesn't add it again
+        if (e && e.bankId) { e.refunded = true; result = 'refunded, waiting for the bank'; }
+        else if (e) { dropPayments([e], true); refunded = e; result = 'refunded, payment removed'; }
+        else result = 'refund';
+      } else if (!state.settings.liveEnabled) result = 'live payments off';
       else if (parsed && date < state.settings.startDate) result = 'before budget start';
       else if (parsed && L.findDuplicateForLive(state.expenses, date, parsed.amount, t.getTime())) result = 'duplicate, skipped';
       else if (parsed) {
@@ -2895,6 +2942,7 @@
     state.liveLog = state.liveLog.slice(0, 15);
     save();
     try { AB().ackPaymentEvents(done.join(',')); } catch (e) {}
+    if (refunded && !addedCount) { render(); toast(`Refunded ${money(refunded.amount)} · ${refunded.place}`); }
     if (addedCount) {
       render();
       toast(addedCount === 1 ? `Logged ${money(lastAdded.amount)} · ${lastAdded.place}` : `Logged ${addedCount} payments`);

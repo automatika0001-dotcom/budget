@@ -2,6 +2,10 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.57.1 (2026-12-22)
+- Refunds: a payment refunded before the bank booked it is removed (the phone's refund notification used to be skipped, so the payment stayed as spent). Refunds still in the notification log are fixed once. If its month is already closed, the money goes into this month.
+- Rebalance: shows payments the bank hasn't booked yet, and lists ones it never booked (over 5 days) with a Remove button.
+
 ## 1.57.0 (2026-12-22)
 - Rebalance: works with the full bank account balance instead of what's left to spend. Shows what should be in the account (left, buffer, reserved, savings still in it) and, while typing, the difference and the new left to spend.
 - Rebalance: money moved to savings accounts is not counted as being in the bank account.
