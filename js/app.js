@@ -1108,7 +1108,7 @@
       <details class="card" id="rebalCard">
         <summary><h2>Rebalance</h2><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
         <p class="small muted" style="margin-top:0">Type what your bank account really has. The difference goes into what's left to spend, not into spending, income or statistics.</p>
-        <div class="field"><label>In your bank account now, ${SYM}</label><input id="rbAmt" class="amount-input num" inputmode="decimal" placeholder="${fmtEUR0.format(Math.round(acct.total))}"></div>
+        <div class="field"><label>In your bank account now, ${SYM}</label><input id="rbAmt" class="amount-input num" inputmode="decimal" placeholder="${acct.total.toFixed(2).replace('.', ',')}"></div>
         <div class="row"><span class="label">Left to spend</span><span class="num">${money(acct.left)}</span></div>
         ${acct.buffer > 0.004 ? `<div class="row"><span class="label">Buffer</span><span class="num">${money(acct.buffer)}</span></div>` : ''}
         ${acct.reserved > 0.004 ? `<div class="row"><span class="label">Reserved</span><span class="num">${money(acct.reserved)}</span></div>` : ''}
