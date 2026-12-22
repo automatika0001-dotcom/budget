@@ -695,6 +695,13 @@ t('a buffer is never filled past its goal, even when an old payment gets smaller
   near(L.buildLedger(mk(540), '2026-11-20').bufferLeft, 100, '60 then topped up with 40');
   near(L.buildLedger(mk(400), '2026-11-20').bufferLeft, 100, 'the first one now fills it: no second top-up');
 });
+t('chart break: one huge day is cut, ordinary days are not', () => {
+  const usual = [5, 12, 0, 18, 9, 22, 14, 7, 16, 11], bud = usual.map(() => 15);
+  assert.strictEqual(L.chartBreak(usual, bud), null);
+  const cap = L.chartBreak(usual.concat([180]), bud.concat([15]));
+  assert.ok(cap >= 22 && cap <= 40, 'cap ' + cap);
+  assert.strictEqual(L.chartBreak([0, 0], [0, 0]), null);
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

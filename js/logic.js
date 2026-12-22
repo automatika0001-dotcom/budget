@@ -799,6 +799,18 @@
     });
   }
 
+  /**
+   * Where to break a day chart's tall bars so a few huge days don't flatten the rest: a round height just above
+   * the usual days and the budget line. null when nothing sticks out enough to need it.
+   */
+  function chartBreak(spent, budget) {
+    const at = (xs, q) => { const a = xs.filter((x) => x > 0).sort((x, y) => x - y); return a.length ? a[Math.min(a.length - 1, Math.floor((a.length - 1) * q))] : 0; };
+    const raw = Math.max(at(spent, 0.5) * 2, at(spent, 0.75) * 1.3, at(budget, 0.9) * 1.2);
+    if (!(raw > 0)) return null;
+    const step = raw > 200 ? 50 : raw > 50 ? 10 : 5, cap = Math.ceil(raw / step - 1e-9) * step;
+    return Math.max(...spent, ...budget) > cap * 1.25 ? cap : null;
+  }
+
   function overUnderStats(days) {
     if (!days.length) return { days: 0, avgDiff: 0, totalSpent: 0, totalAllow: 0, pct: 0, overDays: 0, underDays: 0 };
     // avgDiff: spent minus that day's live allowance. pct: total spent vs the even-pace plan for those days.
@@ -1160,7 +1172,7 @@
   const api = {
     TAX2026, salaryNet, r2, num,
     pad, ymd, parse, addDays, diffDays, daysInMonth, todayStr, periodFor, periodForS, advanceShifts,
-    incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, todayStatus, daysInRange, overUnderStats, rebalanceDelta, projectGoal, savingsAccounts,
+    incomeKind, textKind, budgetDateOf, payRange, reserveStatus, overUnder, paceGap, carryLeft, catchupPlan, catchupTake, catchupForecast, typicalDaily, releaseDateOf, createdAt, applyInvestments, investIn, monthsToLock, sumByDay, sumRange, buildLedger, isWeekend, makeHolidayCheck, budgetDaysBetween, dailySeries, chartBreak, todayStatus, daysInRange, overUnderStats, rebalanceDelta, projectGoal, savingsAccounts,
     cleanPlace, topPlaces, txId, mapTransaction, mergeStaleLinks, matchesIgnore, parseAmount, parsePaymentNotification, findDuplicateForBank, findDuplicateForLive, applyBankTransactions
   };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;

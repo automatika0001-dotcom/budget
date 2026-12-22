@@ -1537,10 +1537,19 @@
 
     if (limDays.length) {
       const o5 = chartBase(anim); o5.elements = { line: { spanGaps: true } };
+      // Days far above the usual ones are cut at `cap`: a slanted gap in the bar and its real amount on top, so
+      // the other days stay readable. Taps still show the real amounts.
+      const spentVals = limDays.map((d) => L.r2(d.spent || 0)), cap = L.chartBreak(spentVals, limVals);
+      const cut = (xs) => (cap ? xs.map((x) => (x > cap * 1.25 ? cap * 1.1 : x)) : xs);
+      o5.plugins.tooltip = { callbacks: { label: (c) => `${c.dataset.label}: ${money(c.dataset.real[c.dataIndex])}` } };
+      if (cap) {
+        o5.scales.y.max = cap * 1.4;
+        o5.scales.y.ticks.callback = (x) => (x > cap ? '' : fmtEUR0.format(x) + ' ' + SYM);
+      }
       jobs.push(() => { ui.charts.c5 = new Chart($('#c5'), {
         data: { labels: limDays.map((d) => dShort(d.date)), datasets: [
-          { type: 'line', label: 'Daily budget', data: limVals, borderColor: css('--bad'), backgroundColor: css('--bad'), pointRadius: lastDot, borderWidth: 2, stepped: 'middle', order: 0 },
-          { type: 'bar', label: 'Spent', data: limDays.map((d) => L.r2(d.spent || 0)), backgroundColor: limDays.map((d) => (d.buf > 0.004 ? '#ffa94d' : d.spent > (d.allow || 0) + 0.004 ? css('--accent') : css('--accent-fill'))), borderRadius: 3, maxBarThickness: 18, order: 1 }
+          { type: 'line', label: 'Daily budget', data: cut(limVals), real: limVals, borderColor: css('--bad'), backgroundColor: css('--bad'), pointRadius: lastDot, borderWidth: 2, stepped: 'middle', order: 0 },
+          { type: 'bar', label: 'Spent', data: cut(spentVals), real: spentVals, backgroundColor: limDays.map((d) => (d.buf > 0.004 ? '#ffa94d' : d.spent > (d.allow || 0) + 0.004 ? css('--accent') : css('--accent-fill'))), borderRadius: 3, maxBarThickness: 18, order: 1 }
         ] },
         options: o5,
         // a dashed line where a new budget month starts
@@ -1553,6 +1562,23 @@
             c.beginPath(); c.moveTo(px, a.top); c.lineTo(px, a.bottom); c.stroke();
             c.fillText(dShort(limDays[i].date), px + 3, a.top + 10);
           }
+          c.restore();
+        } }, { id: 'brokenBars', afterDatasetsDraw(ch) {
+          if (!cap || !ch.chartArea) return;
+          const c = ch.ctx, bars = ch.getDatasetMeta(1).data;
+          c.save(); c.textAlign = 'center'; c.font = '600 10px system-ui, sans-serif';
+          const ends = [-1e9, -1e9]; // where the last label of each of the two rows ends
+          spentVals.forEach((x, i) => {
+            const b = bars[i];
+            if (!b || !(x > cap * 1.25)) return;
+            const w = b.width / 2 + 1, y = b.y + (b.base - b.y) * 0.22, t = Math.min(5, b.width / 2);
+            c.fillStyle = css('--surface'); // the gap
+            c.beginPath(); c.moveTo(b.x - w, y + t); c.lineTo(b.x + w, y - t); c.lineTo(b.x + w, y - t + 4); c.lineTo(b.x - w, y + t + 4); c.closePath(); c.fill();
+            const txt = fmtEUR0.format(Math.round(x)), hw = c.measureText(txt).width / 2 + 2, row = ends.findIndex((e) => b.x - hw >= e);
+            if (row < 0) return; // no room for the number (tap the day to see it)
+            ends[row] = b.x + hw;
+            c.fillStyle = css('--text'); c.fillText(txt, Math.min(b.x, ch.chartArea.right - hw), b.y - 4 - row * 11);
+          });
           c.restore();
         } }]
       }); });

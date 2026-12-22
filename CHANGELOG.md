@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.56.1 (2026-12-22)
+- Daily budget chart: days far above the usual ones are cut with a gap in the bar and their real amount on top, so they don't flatten the rest.
+
 ## 1.56.0 (2026-12-22)
 - Bottom menu: Today, Stats, Goal. Stats is in the middle and has the calendar on top. Income tab removed.
 - Calendar shows one budget month; the same arrows and the same Rent & utilities switch drive the calendar and the charts.
