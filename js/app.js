@@ -1024,9 +1024,9 @@
   }
 
   // ---- the main positions of a budget month: { k: name, v: amount with its sign } ----
-  //  in: Income (everything that came in, refunds too, minus money put into investments), what last month handed
+  //  in: Income (everything that came in, refunds too, minus investments and business expenses), what last month handed
   //      over (buffer, overspend, money it had reserved), savings, rebalances, reserved now
-  //  out: rent, utilities, other costs (anything else that isn't daily spending)
+  //  out: rent, utilities, not daily (payments kept out of the daily budget, like money sent to people)
   // A closed month's locked totals win: a difference to its payments is shown as Other.
   const moneyRow = (x) => `<div class="row"><span class="label">${esc(x.k)}</span><span class="num">${signed(x.v)}</span></div>`;
   function monthMoney(per, where) {
@@ -1034,6 +1034,7 @@
     const inM = (d) => d >= per.start && d <= per.end && d <= today;
     const amt = (x) => L.num(per.isCurrent || x.fullAmount === undefined ? x.amount : x.fullAmount); // open month: investments netted, like the budget
     const resName = Object.fromEntries((state.reserves || []).filter((r) => L.reserveStatus(r) === 'paid').map((r) => [r.id, String(r.name || '')]));
+    const business = new Set(((cfg && cfg.custom) || []).filter((x) => /business|bizness|biznes|uzņēm/i.test(x.name)).map((x) => x.id));
     let income = L.num(per.incomeExpected ? per.salaryToCome : 0), rent = 0, utils = 0, costs = 0;
     for (const x of it.inc) if (inM(x.bdate)) income += amt(x);
     for (const e of it.exp) {
@@ -1041,7 +1042,7 @@
       const res = resName[e.reserveId];
       if (res === undefined && !isFixedE(e)) continue; // daily spending
       const c = window.Industry.classifyExpense(e, cfg), is = (id, re) => c === id || (!c && res && re.test(res));
-      if (c === 'invest') income -= amt(e);
+      if (c === 'invest' || business.has(c)) income -= amt(e);
       else if (is('rent', /rent|īre|\bire\b/i)) rent += amt(e);
       else if (is('utilities', /util|internet|komun/i)) utils += amt(e);
       else costs += amt(e);
@@ -1055,7 +1056,7 @@
     const bufNow = L.num(per.bufStart) + L.num(per.bufIn) - L.num(per.bufDraw);
     const ins = [['Income', income + refunds], [last < 0 ? 'Overspent last month' : 'From last month', last], ['Savings', -per.saving], ['Rebalance', L.num(per.adjust) - refunds], ['Reserved', -reserved]];
     if (where === 'today') ins.push(['In buffer', -bufNow]);
-    const outs = [['Rent', -rent], ['Utilities', -utils], ['Other costs', -costs]];
+    const outs = [['Rent', -rent], ['Utilities', -utils], ['Not daily', -costs]];
     const sum = (l) => l.reduce((t, x) => t + x[1], 0);
     // down to the month's money for daily spending, which is what the budget uses
     const pri = L.r2(L.num(per.leftover) + L.num(per.daily) + (where === 'today' ? 0 : bufNow));

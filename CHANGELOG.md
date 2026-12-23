@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.58.2 (2026-12-23)
+- How it adds up: business expenses come off income instead of having a line. "Other costs" is gone; payments marked as not daily show as "Not daily", only when there are any.
+
 ## 1.58.1 (2026-12-23)
 - How it adds up: only the main positions: income, from last month, savings, reserved, rent, utilities, other costs, PRSI, spent, left. Refunds and investments are part of income, internet is part of utilities.
 
