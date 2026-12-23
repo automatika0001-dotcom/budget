@@ -48,6 +48,10 @@ assert.strictEqual(I.brandKey('MEGO RIGA BRUNINIEKU 2'), 'MEGO');
 assert.strictEqual(I.brandKey('PAYPAL *STEAM GAMES'), 'STEAM');
 assert.strictEqual(I.brandKey('N14086 aptieka "Roja"'), 'APTIEKA');
 assert.strictEqual(I.brandKey('SIA AMBER DISTRIBUTIO'), 'AMBER');
+{ const c = { custom: [], map: { HOME: 'rent', MEGO: 'eating' } };
+  assert.strictEqual(I.classify('SABIEDRIBA AR IEROBEZOTU ATBILDIBU "HOME CARE"', '', c), 'rent');
+  assert.strictEqual(I.classify('Homeopatiska aptieka-L', '', c), 'health'); // not HOME CARE
+  assert.strictEqual(I.classify('MEGOVEIKALS', '', c), 'eating'); }
 assert.ok(I.keysMatch('MEGO', 'MEGOVEIKALS') && I.keysMatch('MILLENIUMS', 'MILLENNIUMS') && !I.keysMatch('KAC', 'KAFE') && !I.keysMatch('MEGO', 'MAXIMA'));
 const cfg = { custom: [{ id: 'c_kiosk', name: 'Snacks', color: '#123456' }], map: { KAC: 'c_kiosk', AMBER: 'convenience' } };
 assert.strictEqual(I.classify('KAC-Pragas', '', cfg), 'c_kiosk');

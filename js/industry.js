@@ -106,7 +106,14 @@
     if (!cfg || !cfg.map) return null;
     const k = brandKey(place);
     if (cfg.map[k]) return cfg.map[k];
-    for (const key in cfg.map) if (keysMatch(k, key)) return cfg.map[key];
+    // A name that only looks like one of your shops (HOMEOPATISKA APTIEKA starts like HOME) isn't it when the
+    // built-in rules know this place as something else.
+    for (const key in cfg.map) {
+      if (!keysMatch(k, key)) continue;
+      const own = builtIn(place, '');
+      if (own && own !== builtIn(key, '')) continue;
+      return cfg.map[key];
+    }
     return null;
   }
   // Known brands (4+ letters) matched fuzzily by brand key, so "MEGOveikals" or "NARVESENS" still count.
@@ -147,6 +154,9 @@
     const u = userIndustry(place, cfg);
     if (u === UNSORTED) return null;
     if (u && (BY_ID[u] || (cfg.custom || []).some((c) => c.id === u))) return u;
+    return builtIn(place, note);
+  }
+  function builtIn(place, note) {
     const bk = brandKey(place);
     for (const [k, id] of BRAND_LIST) if (bk.length >= 4 && keysMatch(bk, k)) return id;
     const hay = (String(place || '') + ' | ' + String(note || '')).toUpperCase();

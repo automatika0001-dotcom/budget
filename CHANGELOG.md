@@ -2,6 +2,10 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.58.0 (2026-12-23)
+- How it adds up (Today and Stats): shows every position by name: salary and other income, savings, each reserve, rent, utilities, paid bills, investments, refunds and daily spending, down to what's left.
+- Categories: a shop whose name only starts like one of yours (Homeopatiska aptieka and HOME CARE) no longer gets that shop's category when the app knows it as something else. That pharmacy was counted as rent.
+
 ## 1.57.3 (2026-12-22)
 - Rebalance: the suggested amount in the field shows cents.
 
