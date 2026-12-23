@@ -1024,9 +1024,9 @@
   }
 
   // ---- the main positions of a budget month: { k: name, v: amount with its sign } ----
-  //  in: Income (everything that came in, refunds too, minus investments and business expenses), what last month handed
+  //  in: Income (everything that came in, refunds too, minus money put into investments), what last month handed
   //      over (buffer, overspend, money it had reserved), savings, rebalances, reserved now
-  //  out: rent, utilities, not daily (payments kept out of the daily budget, like money sent to people)
+  //  out: rent, utilities, spend excluded from daily (business expenses, money sent to people, payments marked not daily)
   // A closed month's locked totals win: a difference to its payments is shown as Other.
   const moneyRow = (x) => `<div class="row"><span class="label">${esc(x.k)}</span><span class="num">${signed(x.v)}</span></div>`;
   function monthMoney(per, where) {
@@ -1034,7 +1034,6 @@
     const inM = (d) => d >= per.start && d <= per.end && d <= today;
     const amt = (x) => L.num(per.isCurrent || x.fullAmount === undefined ? x.amount : x.fullAmount); // open month: investments netted, like the budget
     const resName = Object.fromEntries((state.reserves || []).filter((r) => L.reserveStatus(r) === 'paid').map((r) => [r.id, String(r.name || '')]));
-    const business = new Set(((cfg && cfg.custom) || []).filter((x) => /business|bizness|biznes|uzņēm/i.test(x.name)).map((x) => x.id));
     let income = L.num(per.incomeExpected ? per.salaryToCome : 0), rent = 0, utils = 0, costs = 0;
     for (const x of it.inc) if (inM(x.bdate)) income += amt(x);
     for (const e of it.exp) {
@@ -1042,7 +1041,7 @@
       const res = resName[e.reserveId];
       if (res === undefined && !isFixedE(e)) continue; // daily spending
       const c = window.Industry.classifyExpense(e, cfg), is = (id, re) => c === id || (!c && res && re.test(res));
-      if (c === 'invest' || business.has(c)) income -= amt(e);
+      if (c === 'invest') income -= amt(e);
       else if (is('rent', /rent|īre|\bire\b/i)) rent += amt(e);
       else if (is('utilities', /util|internet|komun/i)) utils += amt(e);
       else costs += amt(e);
@@ -1056,7 +1055,7 @@
     const bufNow = L.num(per.bufStart) + L.num(per.bufIn) - L.num(per.bufDraw);
     const ins = [['Income', income + refunds], [last < 0 ? 'Overspent last month' : 'From last month', last], ['Savings', -per.saving], ['Rebalance', L.num(per.adjust) - refunds], ['Reserved', -reserved]];
     if (where === 'today') ins.push(['In buffer', -bufNow]);
-    const outs = [['Rent', -rent], ['Utilities', -utils], ['Not daily', -costs]];
+    const outs = [['Rent', -rent], ['Utilities', -utils], ['Spend excluded from daily', -costs]];
     const sum = (l) => l.reduce((t, x) => t + x[1], 0);
     // down to the month's money for daily spending, which is what the budget uses
     const pri = L.r2(L.num(per.leftover) + L.num(per.daily) + (where === 'today' ? 0 : bufNow));
@@ -1068,7 +1067,7 @@
     const mm = monthMoney(per, 'today');
     return `<details class="fold" id="alwFold"${ui.alwOpen ? ' open' : ''}><summary><span>How it adds up</span><span class="chev-s">▾</span></summary>
         ${mm.list.map(moneyRow).join('')}
-        <div class="row total"><span>PRSI</span><span class="num">${money(mm.pri)}</span></div>
+        <div class="row total"><span>P.R.S.I.</span><span class="num">${money(mm.pri)}</span></div>
         <div class="row"><span class="label">Spent</span><span class="num">${signed(-per.daily)}</span></div>
         <div class="row total"><span>Left</span><span class="num ${per.leftover < 0 ? 'bad' : ''}">${money(per.leftover)}</span></div>
         ${formulaHtml(ts)}</details>`;
@@ -1253,12 +1252,12 @@
     }
     return `<div class="card"><div class="cal">${cells}</div>${monthBoxesHtml(per)}</div>`;
   }
-  // Spent, income (or PRSI) and what's left of that month, and folded: how they add up.
+  // Spent, income (or P.R.S.I.) and what's left of that month, and folded: how they add up.
   function monthBoxesHtml(per) {
     const w = payWindows().find((x) => x.start === per.start), f = w && windowFigures(w);
     if (!f) return '';
     const mm = monthMoney(per, 'stats');
-    return `<div style="height:8px"></div>${boxesHtml([['Spent', money(fixedOn() ? mm.spentAll : f.spent)], fixedOn() ? ['Income', money(mm.income), 'good'] : ['PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good'],
+    return `<div style="height:8px"></div>${boxesHtml([['Spent', money(fixedOn() ? mm.spentAll : f.spent)], fixedOn() ? ['Income', money(mm.income), 'good'] : ['P.R.S.I.', money(f.pri), f.pri < 0 ? 'bad' : 'good'],
       [w.isCurrent ? 'Left' : 'Left over', `${signed(f.left)}${f.buf > 0.004 ? `<span class="kv-sub">${money(f.buf)} in buffer</span>` : ''}`, f.left < 0 ? 'bad' : 'good']])}
       <details class="fold" id="p2pFold"${ui.p2pOpen ? ' open' : ''}><summary><span>How it adds up</span><span class="chev-s">▾</span></summary><div class="p2p-list">${monthLines(per, f)}</div></details>`;
   }
@@ -1268,8 +1267,8 @@
   // arrives in (it pays for that month's last days).
   //  - Rent & utilities on: Income, what came from last month, saving, rebalances, money still reserved and
   //    still invested, Spent (everything else that went out), Left.
-  //  - Off: PRSI (the month's money after rent, utilities, excluded costs, reserves and investments still out),
-  //    Spent (daily spending only), Left. PRSI minus Spent is always Left.
+  //  - Off: P.R.S.I. (the month's money after rent, utilities, excluded costs, reserves and investments still out),
+  //    Spent (daily spending only), Left. P.R.S.I. minus Spent is always Left.
   // ---- incoming money: income or not ----
   // Salary and advance always count as income; investment payouts count only by their P&L. Everything else
   // (transfers from people, cash put in at an ATM...) counts as income unless you sorted that payer out.
@@ -1323,7 +1322,7 @@
   //  - Left: what the month still has (or had left when it ended), buffer included.
   //  - Spent: everything that went out (rent & utilities on) or daily spending only (off). Money still out in a
   //    short-term investment isn't spending here.
-  //  - PRSI (off): the month's money for daily spending = Left + daily spending. "Income after rent & reserves"
+  //  - P.R.S.I. (off): the month's money for daily spending = Left + daily spending. "Income after rent & reserves"
   //    is that minus what came from last month (buffer or an overspend), plus the month's saving.
   //  - Income (on): money in that counts as income (see countsAsIncome; investments by their profit). What else
   //    happened to the money (saving, reserves, rebalances, other money in) is the line between it and Left.
@@ -1358,7 +1357,7 @@
     } else {
       out.push(line('Income after rent &amp; reserves', signed(L.r2(f.fresh + f.savings))));
       if (f.savings > 0.004) out.push(line('Savings', signed(-f.savings)));
-      out.push(line('PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good'));
+      out.push(line('P.R.S.I.', money(f.pri), f.pri < 0 ? 'bad' : 'good'));
     }
     out.push(line('Spent', signed(-f.spent)));
     out.push(line(`${w.isCurrent ? 'Left' : 'Left over'}${f.buf > 0.004 ? `, ${money(f.buf)} of it in buffer` : ''}`, signed(f.left), f.left < 0 ? 'bad' : 'good'));
@@ -1368,7 +1367,7 @@
   function monthLines(per, f) {
     const line = (k, v, cls, row) => `<div class="p2p-line ${row || ''}"><span>${k}</span><b class="num ${cls || ''}">${v}</b></div>`;
     return monthMoney(per, 'stats').list.map((x) => line(esc(x.k), signed(x.v))).join('') +
-      line('PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good', 'sum') + line('Spent', signed(-per.daily)) +
+      line('P.R.S.I.', money(f.pri), f.pri < 0 ? 'bad' : 'good', 'sum') + line('Spent', signed(-per.daily)) +
       line(`${per.isCurrent ? 'Left' : 'Left over'}${f.buf > 0.004 ? `, ${money(f.buf)} of it in buffer` : ''}`, signed(f.left), f.left < 0 ? 'bad' : 'good');
   }
   // Year view: every budget month of that year, newest first (short: the positions are in each month).

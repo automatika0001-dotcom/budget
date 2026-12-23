@@ -2,6 +2,10 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.58.3 (2026-12-23)
+- How it adds up: business expenses and payments marked as not daily are together in "Spend excluded from daily".
+- PRSI is now written P.R.S.I.
+
 ## 1.58.2 (2026-12-23)
 - How it adds up: business expenses come off income instead of having a line. "Other costs" is gone; payments marked as not daily show as "Not daily", only when there are any.
 
