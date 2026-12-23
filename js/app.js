@@ -1234,7 +1234,8 @@
 
   // ---------------- CALENDAR (top of Stats) ----------------
   // The days of one budget month: green under that day's limit, red over, orange when the buffer paid.
-  function calendarHtml(per, days) {
+  // nav: the month arrows, right under the days, in easy reach of the thumb.
+  function calendarHtml(per, days, nav) {
     const byDate = Object.fromEntries(days.map((d) => [d.date, d]));
     // Investments are not spending or income: only their P&L counts (a gain as income, a loss as spending).
     const invOpenByDay = {};
@@ -1250,7 +1251,10 @@
       if (ledger.isHoliday && ledger.isHoliday(ds)) cls += ' holiday';
       cells += `<div class="${cls}" data-date="${ds}"><span class="d">${n === 1 || ds === per.start ? dShort(ds) : n}</span><span class="s num">${sp >= 0.5 ? fmtEUR0.format(Math.round(sp)) : ''}</span></div>`;
     }
-    return `<div class="card"><div class="cal">${cells}</div>${monthBoxesHtml(per)}</div>`;
+    // always six weeks high, so the arrows stay in the same place when you go from month to month
+    const used = (L.parse(per.start).getUTCDay() + 6) % 7 + L.diffDays(per.start, per.end) + 1;
+    for (let i = used; i < 42; i++) cells += '<div class="day pad"></div>';
+    return `<div class="card"><div class="cal">${cells}</div>${nav || ''}${monthBoxesHtml(per)}</div>`;
   }
   // Spent, income (or P.R.S.I.) and what's left of that month, and folded: how they add up.
   function monthBoxesHtml(per) {
@@ -1577,14 +1581,15 @@
     const where = byInd ? inds : places.map((x, i) => ({ name: x.other ? `${x.name} (${x.count} shops under 1%)` : x.name, total: x.total, color: placeColor(x, i) }));
     const whereTotal = where.reduce((a, x) => a + x.total, 0) || 1;
     const atFirst = per ? per === ledger.periods[0] : +label <= +ledger.periods[0].start.slice(0, 4);
+    const nav = `<div class="navrow"><button class="icon-btn" id="stPrev" ${atFirst ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
+        <span class="lbl">${label}</span>
+        <button class="icon-btn" id="stNext" ${ui.statsOffset >= 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>`;
     v.innerHTML = `
       <div class="seg" id="stSeg"><button data-m="month" class="${ui.statsMode === 'month' ? 'on' : ''}">Month</button><button data-m="year" class="${ui.statsMode === 'year' ? 'on' : ''}">Year</button></div>
-      <div class="navrow"><button class="icon-btn" id="stPrev" ${atFirst ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M15 18l-6-6 6-6"/></svg></button>
-        <span class="lbl">${label}</span>
-        <button class="icon-btn" id="stNext" ${ui.statsOffset >= 0 ? 'disabled' : ''}><svg viewBox="0 0 24 24"><path d="M9 18l6-6-6-6"/></svg></button></div>
+      ${per ? '' : nav}
       ${fixedSwitchHtml()}
       ${incomeSortBanner()}
-      ${per ? calendarHtml(per, days) : payToPayHtml(label)}
+      ${per ? calendarHtml(per, days, nav) : payToPayHtml(label)}
       ${ledger.statsFrom > from ? `<div class="small muted" style="text-align:center">Statistics count from ${dLong(ledger.statsFrom)}</div>` : ''}
       <div class="card"><h2>Spending over time</h2><div class="chart-box"><canvas id="c1"></canvas></div>
         ${ui.statsOffset < 0 ? '' : (() => { // over the even pace (not caught up yet) shows instead of the buffer; otherwise the buffer:

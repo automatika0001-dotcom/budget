@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.58.4 (2026-12-23)
+- Stats: the month arrows are right under the calendar, easier to reach. The calendar is always six weeks high, so they don't move between months. Year view keeps them on top.
+
 ## 1.58.3 (2026-12-23)
 - How it adds up: business expenses and payments marked as not daily are together in "Spend excluded from daily".
 - PRSI is now written P.R.S.I.
