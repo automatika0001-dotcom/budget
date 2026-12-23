@@ -1023,60 +1023,52 @@
     return `<div class="formula num">${money(ts.leftMorning)} left this morning ÷ ${n} ${hol ? 'budget ' : ''}day${n === 1 ? '' : 's'} = <b>${money(raw)}</b> a day${hol && n !== ts.daysLeft ? ' (holidays skipped)' : ''}${ts.waitBuf && !ts.catchTake ? ` + ${money(ts.waitBuf)} buffer = <b>${money(ts.dailyAllowance)}</b>` : ''}${ts.catchTake ? ` ${ts.catchTake < 0 ? '+' : '-'} ${money(Math.abs(ts.catchTake))} ${ts.catchAuto ? (ts.catchTake < 0 ? 'minimum' : 'catch-up') : modeOn() === 'buffer' ? 'buffer' : 'catch-up'} = <b>${money(ts.dailyAllowance)}</b>` : ''}</div>`;
   }
 
-  // ---- every position of a budget month, one line each: { k: name, v: amount with its sign } ----
-  // A month still open uses the amounts after investments are netted, like the budget; a closed one the full ones
-  // (the difference is the same on both sides). Whatever a closed month counted differently is shown as Other.
+  // ---- the main positions of a budget month: { k: name, v: amount with its sign } ----
+  //  in: Income (everything that came in, refunds too, minus money put into investments), what last month handed
+  //      over (buffer, overspend, money it had reserved), savings, rebalances, reserved now
+  //  out: rent, utilities, other costs (anything else that isn't daily spending)
+  // A closed month's locked totals win: a difference to its payments is shown as Other.
   const moneyRow = (x) => `<div class="row"><span class="label">${esc(x.k)}</span><span class="num">${signed(x.v)}</span></div>`;
-  function groupLines(items, keyOf, nameOf, amtOf) {
-    const g = new Map();
-    for (const it of items) { const k = keyOf(it), x = g.get(k) || { k: nameOf(it), v: 0 }; x.v = L.r2(x.v + amtOf(it)); g.set(k, x); }
-    return [...g.values()].filter((x) => Math.abs(x.v) > 0.004).sort((a, b) => Math.abs(b.v) - Math.abs(a.v));
-  }
-  const monthAmt = (per) => (x) => L.num(per.isCurrent || x.fullAmount === undefined ? x.amount : x.fullAmount);
-  const inMonth = (per, d) => d >= per.start && d <= per.end && d <= today;
-  // Money in, savings, reserves, rebalances. where 'today': the buffer as it moved this month; 'stats': what it had
-  // when the month began (Left there includes the buffer).
-  function moneyIn(per, where) {
-    const amt = monthAmt(per), out = [], add = (k, v) => { if (Math.abs(L.num(v)) > 0.004) out.push({ k, v: L.r2(v) }); };
-    const inc = ((ledger.items && ledger.items.inc) || []).filter((i) => inMonth(per, i.bdate));
-    const kind = (i) => { const k = L.incomeKind(i); return k === 'salary' || k === 'advance' ? k : incKey(i); };
-    out.push(...groupLines(inc, kind, (i) => (kind(i) === 'salary' ? 'Salary' : kind(i) === 'advance' ? 'Advance' : String(i.source || 'Other income')), amt));
-    if (per.incomeExpected) add('Salary still to come', per.salaryToCome);
-    if (where === 'stats') add('Buffer from last month', per.bufStart); else add('Buffer', L.num(per.bufDraw) - L.num(per.bufIn));
-    add(per.carryIn < 0 ? (per.pay && per.start > per.pay ? 'Paying back savings' : 'Overspent last month') : 'From last month', per.carryIn);
-    add('Savings', -per.saving);
-    const backs = state.adjustments.filter((a) => a.refund && inMonth(per, a.date));
-    for (const a of backs) add(a.refund + ' refund', a.amount);
-    add('Rebalance', L.num(per.adjust) - backs.reduce((t, a) => t + L.num(a.amount), 0));
-    let res = 0;
-    for (const r of state.reserves || []) {
-      const rel = L.releaseDateOf(r), v = (inMonth(per, r.date) ? -L.num(r.amount) : 0) + (rel && inMonth(per, rel) ? L.num(r.amount) : 0);
-      res += v; add(v < 0 ? `Reserved: ${r.name}` : `${r.name}, reserved earlier`, v);
+  function monthMoney(per, where) {
+    const cfg = state.settings.industry, it = ledger.items || { exp: [], inc: [] };
+    const inM = (d) => d >= per.start && d <= per.end && d <= today;
+    const amt = (x) => L.num(per.isCurrent || x.fullAmount === undefined ? x.amount : x.fullAmount); // open month: investments netted, like the budget
+    const resName = Object.fromEntries((state.reserves || []).filter((r) => L.reserveStatus(r) === 'paid').map((r) => [r.id, String(r.name || '')]));
+    let income = L.num(per.incomeExpected ? per.salaryToCome : 0), rent = 0, utils = 0, costs = 0;
+    for (const x of it.inc) if (inM(x.bdate)) income += amt(x);
+    for (const e of it.exp) {
+      if (!inM(e.date)) continue;
+      const res = resName[e.reserveId];
+      if (res === undefined && !isFixedE(e)) continue; // daily spending
+      const c = window.Industry.classifyExpense(e, cfg), is = (id, re) => c === id || (!c && res && re.test(res));
+      if (c === 'invest') income -= amt(e);
+      else if (is('rent', /rent|īre|\bire\b/i)) rent += amt(e);
+      else if (is('utilities', /util|internet|komun/i)) utils += amt(e);
+      else costs += amt(e);
     }
-    const target = L.num(per.effective) + (where === 'stats' ? L.num(per.bufStart) + L.num(per.bufIn) - L.num(per.bufDraw) : 0);
-    const inv = per.isCurrent ? 0 : inc.reduce((t, i) => t + amt(i), 0) - L.num(per.income); // full instead of netted
-    add('Other', target + inv - out.reduce((t, x) => t + x.v, 0));
-    return out;
-  }
-  // Everything paid that isn't daily spending: rent, utilities, paid reserves, investments, payments marked not daily.
-  function moneyOut(per) {
-    const amt = monthAmt(per), cfg = state.settings.industry, names = Object.fromEntries(window.Industry.allIndustries(cfg).map((x) => [x.id, x.name]));
-    const paid = Object.fromEntries((state.reserves || []).filter((r) => L.reserveStatus(r) === 'paid').map((r) => [r.id, r.name]));
-    const list = ((ledger.items && ledger.items.exp) || []).filter((e) => inMonth(per, e.date) && (paid[e.reserveId] || isFixedE(e)));
-    const name = (e) => paid[e.reserveId] || names[window.Industry.classifyExpense(e, cfg)] || e.place || 'Other';
-    const out = groupLines(list, (e) => name(e).toLowerCase(), name, (e) => -amt(e));
-    const inv = per.isCurrent ? 0 : ((ledger.items && ledger.items.inc) || []).filter((i) => inMonth(per, i.bdate)).reduce((t, i) => t + amt(i), 0) - L.num(per.income);
-    const rest = L.r2(-(L.num(per.spent) - L.num(per.daily)) - inv - out.reduce((t, x) => t + x.v, 0));
-    if (Math.abs(rest) > 0.004) out.push({ k: 'Other', v: rest });
-    return out;
+    let refunds = 0, reserved = 0, last = L.num(per.carryIn) + L.num(per.bufStart);
+    for (const a of state.adjustments) if (a.refund && inM(a.date)) refunds += L.num(a.amount);
+    for (const r of state.reserves || []) {
+      const rel = L.releaseDateOf(r), made = inM(r.date), back = rel && inM(rel);
+      if (made && !back) reserved += L.num(r.amount); else if (back && !made) last += L.num(r.amount);
+    }
+    const bufNow = L.num(per.bufStart) + L.num(per.bufIn) - L.num(per.bufDraw);
+    const ins = [['Income', income + refunds], [last < 0 ? 'Overspent last month' : 'From last month', last], ['Savings', -per.saving], ['Rebalance', L.num(per.adjust) - refunds], ['Reserved', -reserved]];
+    if (where === 'today') ins.push(['In buffer', -bufNow]);
+    const outs = [['Rent', -rent], ['Utilities', -utils], ['Other costs', -costs]];
+    const sum = (l) => l.reduce((t, x) => t + x[1], 0);
+    // down to the month's money for daily spending, which is what the budget uses
+    const pri = L.r2(L.num(per.leftover) + L.num(per.daily) + (where === 'today' ? 0 : bufNow));
+    const list = ins.concat(outs, [['Other', pri - sum(ins) - sum(outs)]]).map(([k, v]) => ({ k, v: L.r2(v) })).filter((x) => Math.abs(x.v) > 0.004);
+    return { list, pri, income: L.r2(income + refunds), spentAll: L.r2(rent + utils + costs + L.num(per.daily)) };
   }
   // Where this month's money comes from, and how today's budget follows from it (folded).
   function allowanceHtml(ts, per) {
+    const mm = monthMoney(per, 'today');
     return `<details class="fold" id="alwFold"${ui.alwOpen ? ' open' : ''}><summary><span>How it adds up</span><span class="chev-s">▾</span></summary>
-        ${moneyIn(per, 'today').map(moneyRow).join('')}
-        <div class="row total"><span>Allowance</span><span class="num">${money(per.effective)}</span></div>
-        ${moneyOut(per).map(moneyRow).join('')}
-        <div class="row"><span class="label">Daily spending</span><span class="num">${signed(-per.daily)}</span></div>
+        ${mm.list.map(moneyRow).join('')}
+        <div class="row total"><span>PRSI</span><span class="num">${money(mm.pri)}</span></div>
+        <div class="row"><span class="label">Spent</span><span class="num">${signed(-per.daily)}</span></div>
         <div class="row total"><span>Left</span><span class="num ${per.leftover < 0 ? 'bad' : ''}">${money(per.leftover)}</span></div>
         ${formulaHtml(ts)}</details>`;
   }
@@ -1264,7 +1256,8 @@
   function monthBoxesHtml(per) {
     const w = payWindows().find((x) => x.start === per.start), f = w && windowFigures(w);
     if (!f) return '';
-    return `<div style="height:8px"></div>${boxesHtml([['Spent', money(f.spent)], fixedOn() ? ['Income', money(f.income), 'good'] : ['PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good'],
+    const mm = monthMoney(per, 'stats');
+    return `<div style="height:8px"></div>${boxesHtml([['Spent', money(fixedOn() ? mm.spentAll : f.spent)], fixedOn() ? ['Income', money(mm.income), 'good'] : ['PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good'],
       [w.isCurrent ? 'Left' : 'Left over', `${signed(f.left)}${f.buf > 0.004 ? `<span class="kv-sub">${money(f.buf)} in buffer</span>` : ''}`, f.left < 0 ? 'bad' : 'good']])}
       <details class="fold" id="p2pFold"${ui.p2pOpen ? ' open' : ''}><summary><span>How it adds up</span><span class="chev-s">▾</span></summary><div class="p2p-list">${monthLines(per, f)}</div></details>`;
   }
@@ -1370,14 +1363,14 @@
     out.push(line(`${w.isCurrent ? 'Left' : 'Left over'}${f.buf > 0.004 ? `, ${money(f.buf)} of it in buffer` : ''}`, signed(f.left), f.left < 0 ? 'bad' : 'good'));
     return out.join('');
   }
-  // One month in full: every position, down to what's left.
+  // One month: its main positions, down to what's left.
   function monthLines(per, f) {
     const line = (k, v, cls, row) => `<div class="p2p-line ${row || ''}"><span>${k}</span><b class="num ${cls || ''}">${v}</b></div>`;
-    return moneyIn(per, 'stats').concat(moneyOut(per)).map((x) => line(esc(x.k), signed(x.v))).join('') +
-      line('PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good', 'sum') + line('Daily spending', signed(-per.daily)) +
+    return monthMoney(per, 'stats').list.map((x) => line(esc(x.k), signed(x.v))).join('') +
+      line('PRSI', money(f.pri), f.pri < 0 ? 'bad' : 'good', 'sum') + line('Spent', signed(-per.daily)) +
       line(`${per.isCurrent ? 'Left' : 'Left over'}${f.buf > 0.004 ? `, ${money(f.buf)} of it in buffer` : ''}`, signed(f.left), f.left < 0 ? 'bad' : 'good');
   }
-  // Year view: every budget month of that year, newest first (short: the full list is in each month).
+  // Year view: every budget month of that year, newest first (short: the positions are in each month).
   function payToPayHtml(year) {
     const rows = payWindows().filter((w) => w.start.slice(0, 4) === year).reverse().map((w) => `<div class="p2p-row"><div class="p2p-when">${dShort(w.from)} to ${dShort(w.to)}${w.isCurrent ? ' <span class="tag">now</span>' : ''}</div>
         <div class="p2p-list">${windowLines(w, windowFigures(w))}</div></div>`);
