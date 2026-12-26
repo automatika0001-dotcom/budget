@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.58.7 (2026-12-26)
+- Today, This month: Spent and the bar use P.R.S.I. and daily spending, the same numbers as Stats. Before, both still had rent and bills in them.
+
 ## 1.58.6 (2026-12-26)
 - Payment screen: shows when the bank booked it, when the phone reported it and the bank's own text, to see why a payment is on a certain day.
 

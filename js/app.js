@@ -1029,7 +1029,7 @@
   //  out: rent, utilities, spend excluded from daily (business expenses, money sent to people, payments marked not daily)
   // A closed month's locked totals win: a difference to its payments is shown as Other.
   const moneyRow = (x) => `<div class="row"><span class="label">${esc(x.k)}</span><span class="num">${signed(x.v)}</span></div>`;
-  function monthMoney(per, where) {
+  function monthMoney(per) {
     const cfg = state.settings.industry, it = ledger.items || { exp: [], inc: [] };
     const inM = (d) => d >= per.start && d <= per.end && d <= today;
     const amt = (x) => L.num(per.isCurrent || x.fullAmount === undefined ? x.amount : x.fullAmount); // open month: investments netted, like the budget
@@ -1054,21 +1054,21 @@
     }
     const bufNow = L.num(per.bufStart) + L.num(per.bufIn) - L.num(per.bufDraw);
     const ins = [['Income', income + refunds], [last < 0 ? 'Overspent last month' : 'From last month', last], ['Savings', -per.saving], ['Rebalance', L.num(per.adjust) - refunds], ['Reserved', -reserved]];
-    if (where === 'today') ins.push(['In buffer', -bufNow]);
     const outs = [['Rent', -rent], ['Utilities', -utils], ['Spend excluded from daily', -costs]];
     const sum = (l) => l.reduce((t, x) => t + x[1], 0);
     // down to the month's money for daily spending, which is what the budget uses
-    const pri = L.r2(L.num(per.leftover) + L.num(per.daily) + (where === 'today' ? 0 : bufNow));
+    const pri = L.r2(L.num(per.leftover) + L.num(per.daily) + bufNow);
     const list = ins.concat(outs, [['Other', pri - sum(ins) - sum(outs)]]).map(([k, v]) => ({ k, v: L.r2(v) })).filter((x) => Math.abs(x.v) > 0.004);
-    return { list, pri, income: L.r2(income + refunds), spentAll: L.r2(rent + utils + costs + L.num(per.daily)) };
+    return { list, pri, buf: L.r2(bufNow), income: L.r2(income + refunds), spentAll: L.r2(rent + utils + costs + L.num(per.daily)) };
   }
   // Where this month's money comes from, and how today's budget follows from it (folded).
   function allowanceHtml(ts, per) {
-    const mm = monthMoney(per, 'today');
+    const mm = monthMoney(per);
     return `<details class="fold" id="alwFold"${ui.alwOpen ? ' open' : ''}><summary><span>How it adds up</span><span class="chev-s">▾</span></summary>
         ${mm.list.map(moneyRow).join('')}
         <div class="row total"><span>P.R.S.I.</span><span class="num">${money(mm.pri)}</span></div>
         <div class="row"><span class="label">Spent</span><span class="num">${signed(-per.daily)}</span></div>
+        ${mm.buf > 0.004 ? moneyRow({ k: 'In buffer', v: -mm.buf }) : ''}
         <div class="row total"><span>Left</span><span class="num ${per.leftover < 0 ? 'bad' : ''}">${money(per.leftover)}</span></div>
         ${formulaHtml(ts)}</details>`;
   }
@@ -1105,7 +1105,8 @@
     const ts = withCatchup(L.todayStatus(ledger, today));
     const per = ts.period;
     const over = ts.leftToday < 0;
-    const spentPct = per.effective > 0 ? Math.min(1, per.spent / per.effective) : 1;
+    // daily spending out of P.R.S.I., the same two numbers as in Stats (rent and bills are in neither)
+    const pri = monthMoney(per).pri, spentPct = pri > 0 ? Math.min(1, per.daily / pri) : 1;
     const totalDays = L.diffDays(per.start, per.end) + 1;
     const pacePct = (L.diffDays(per.start, today) + 1) / totalDays;
     const log = txLog(); // newest first: all of today's, at least 6
@@ -1129,9 +1130,9 @@
 
       <div class="card">
         <h2>This month</h2>
-        <div class="row"><span class="label">Left of monthly allowance</span><b class="num ${ts.remainingMonth < 0 ? 'bad' : ''}">${money(ts.remainingMonth)}</b></div>
+        <div class="row"><span class="label">Left of P.R.S.I.</span><b class="num ${ts.remainingMonth < 0 ? 'bad' : ''}">${money(ts.remainingMonth)}</b></div>
         <div style="margin:10px 0 6px" class="bar"><i class="${spentPct >= 1 ? 'bad' : ''}" style="width:${(spentPct * 100).toFixed(1)}%"></i><span class="pace" style="left:${(pacePct * 100).toFixed(1)}%"></span></div>
-        <div class="small muted" style="display:flex;justify-content:space-between"><span>Spent ${money(per.spent)} of ${money(per.effective)}</span><span>${ts.daysLeft} day${ts.daysLeft === 1 ? '' : 's'} left</span></div>
+        <div class="small muted" style="display:flex;justify-content:space-between"><span>Spent ${money(per.daily)} of ${money(pri)}</span><span>${ts.daysLeft} day${ts.daysLeft === 1 ? '' : 's'} left</span></div>
         ${investLineHtml(per)}
         ${allowanceHtml(ts, per)}
         ${statusLine()}
@@ -1260,7 +1261,7 @@
   function monthBoxesHtml(per) {
     const w = payWindows().find((x) => x.start === per.start), f = w && windowFigures(w);
     if (!f) return '';
-    const mm = monthMoney(per, 'stats');
+    const mm = monthMoney(per);
     return `<div style="height:8px"></div>${boxesHtml([['Spent', money(fixedOn() ? mm.spentAll : f.spent)], fixedOn() ? ['Income', money(mm.income), 'good'] : ['P.R.S.I.', money(f.pri), f.pri < 0 ? 'bad' : 'good'],
       [w.isCurrent ? 'Left' : 'Left over', `${signed(f.left)}${f.buf > 0.004 ? `<span class="kv-sub">${money(f.buf)} in buffer</span>` : ''}`, f.left < 0 ? 'bad' : 'good']])}
       <details class="fold" id="p2pFold"${ui.p2pOpen ? ' open' : ''}><summary><span>How it adds up</span><span class="chev-s">▾</span></summary><div class="p2p-list">${monthLines(per, f)}</div></details>`;
@@ -1370,7 +1371,7 @@
   // One month: its main positions, down to what's left.
   function monthLines(per, f) {
     const line = (k, v, cls, row) => `<div class="p2p-line ${row || ''}"><span>${k}</span><b class="num ${cls || ''}">${v}</b></div>`;
-    return monthMoney(per, 'stats').list.map((x) => line(esc(x.k), signed(x.v))).join('') +
+    return monthMoney(per).list.map((x) => line(esc(x.k), signed(x.v))).join('') +
       line('P.R.S.I.', money(f.pri), f.pri < 0 ? 'bad' : 'good', 'sum') + line('Spent', signed(-per.daily)) +
       line(`${per.isCurrent ? 'Left' : 'Left over'}${f.buf > 0.004 ? `, ${money(f.buf)} of it in buffer` : ''}`, signed(f.left), f.left < 0 ? 'bad' : 'good');
   }
