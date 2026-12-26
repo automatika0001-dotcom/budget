@@ -568,6 +568,8 @@
     const bf = bufCfg(), total = L.num(bf.total || bf.debt);
     return barHtml(bf.builtOn ? 'Refilling buffer' : 'Building buffer', Math.min(total, bufHaveLive()), total, 'thin');
   }
+  // Over the even pace right now, today's spending included (0 while the buffer still has money).
+  const paceOver = () => (L.num(ledger.bufferLeft) > 0.004 ? 0 : Math.max(0, L.r2(L.paceGap(ledger, today, today).gap)));
   // How far ahead of the even pace this pay month's spending was by yesterday (same as the Stats chart).
   // Last month's overspend is counted too: the part of it this month hasn't paid back yet.
   const paceBalance = () => { const y = L.addDays(today, -1), g = L.paceGap(ledger, today, y), cl = L.carryLeft(ledger, y); return Object.assign({}, g, { carry: cl, gap: L.r2(g.gap + cl) }); };
@@ -1107,8 +1109,9 @@
     const over = ts.leftToday < 0;
     // daily spending out of P.R.S.I., the same two numbers as in Stats (rent and bills are in neither)
     const pri = monthMoney(per).pri, spentPct = pri > 0 ? Math.min(1, per.daily / pri) : 1;
-    const totalDays = L.diffDays(per.start, per.end) + 1;
-    const pacePct = (L.diffDays(per.start, today) + 1) / totalDays;
+    // the mark is the even pace by today (same as Stats): the bar is orange when it goes past it
+    const overPace = paceOver(), underPace = Math.min(0, L.paceGap(ledger, today, today).gap - L.num(ledger.bufferLeft));
+    const pacePct = pri > 0 ? Math.max(0, Math.min(1, (per.daily - (overPace || underPace)) / pri)) : 1;
     const log = txLog(); // newest first: all of today's, at least 6
     const recent = log.slice(0, Math.max(6, log.filter((x) => x.e.date >= today).length));
     const bank = state.settings.bank;
@@ -1131,7 +1134,7 @@
       <div class="card">
         <h2>This month</h2>
         <div class="row"><span class="label">Left of P.R.S.I.</span><b class="num ${ts.remainingMonth < 0 ? 'bad' : ''}">${money(ts.remainingMonth)}</b></div>
-        <div style="margin:10px 0 6px" class="bar"><i class="${spentPct >= 1 ? 'bad' : ''}" style="width:${(spentPct * 100).toFixed(1)}%"></i><span class="pace" style="left:${(pacePct * 100).toFixed(1)}%"></span></div>
+        <div style="margin:10px 0 6px" class="bar"><i class="${spentPct >= 1 ? 'bad' : overPace > 0.004 ? 'warn' : ''}" style="width:${(spentPct * 100).toFixed(1)}%"></i><span class="pace" style="left:${(pacePct * 100).toFixed(1)}%"></span></div>
         <div class="small muted" style="display:flex;justify-content:space-between"><span>Spent ${money(per.daily)} of ${money(pri)}</span><span>${ts.daysLeft} day${ts.daysLeft === 1 ? '' : 's'} left</span></div>
         ${investLineHtml(per)}
         ${allowanceHtml(ts, per)}
@@ -1595,7 +1598,7 @@
       <div class="card"><h2>Spending over time</h2><div class="chart-box"><canvas id="c1"></canvas></div>
         ${ui.statsOffset < 0 ? '' : (() => { // over the even pace (not caught up yet) shows instead of the buffer; otherwise the buffer:
           // how much you're under the even pace (money the buffer holds is unspent money too, so it's part of it)
-          const over = L.num(ledger.bufferLeft) > 0.004 ? 0 : Math.max(0, L.r2(L.paceGap(ledger, today, today).gap));
+          const over = paceOver();
           if (over > 0.004) return boxesHtml([['Overspent', `${money(over)}<span class="kv-sub">over even pace</span>`, 'bad']]);
           const all = bufHaveLive();
           return boxesHtml([['Buffer now', `${money(all)}<span class="kv-sub">under even pace</span>`, all > 0.004 ? 'orange' : '']]);
