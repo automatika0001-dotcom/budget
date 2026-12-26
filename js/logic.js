@@ -966,17 +966,32 @@
         (tx.creditor && tx.creditor.name) || '', (tx.debtor && tx.debtor.name) || ''].join('~');
   }
 
+  /**
+   * The day a payment was really made. The bank books card payments a day or more later (longer over weekends and
+   * holidays), but its own text has the purchase: "24/12/2026 06:22  karte...". Plaid gives it as value_date.
+   * Returns { day, at: 'YYYY-MM-DDTHH:MM' or null }, or null when there's nothing earlier than the booking (10 days at most).
+   */
+  function paidOn(tx, booked, remit) {
+    if (!booked) return null;
+    const ok = (d) => d && d <= booked && diffDays(d, booked) <= 10;
+    const m = /\b(\d\d)[\/.](\d\d)[\/.](20\d\d) (\d\d:\d\d)\b/.exec(remit);
+    if (m && +m[2] >= 1 && +m[2] <= 12 && +m[1] >= 1 && +m[1] <= 31 && ok(`${m[3]}-${m[2]}-${m[1]}`)) return { day: `${m[3]}-${m[2]}-${m[1]}`, at: `${m[3]}-${m[2]}-${m[1]}T${m[4]}` };
+    const d = [tx.transaction_date, tx.value_date].filter(ok).sort()[0];
+    return d && d < booked ? { day: d, at: null } : null;
+  }
+
   function mapTransaction(tx) {
     const a = tx.transaction_amount || {};
     let amount = num(a.amount);
     let dir = tx.credit_debit_indicator;
     if (!dir) dir = amount < 0 ? 'DBIT' : 'CRDT';
     amount = Math.abs(amount);
-    const date = tx.booking_date || tx.value_date || tx.transaction_date;
     const remit = (tx.remittance_information || []).join(' ');
+    const booked = tx.booking_date || tx.value_date || tx.transaction_date;
+    const paid = dir === 'DBIT' ? paidOn(tx, booked, remit) : null, date = paid ? paid.day : booked;
     const counter = dir === 'DBIT' ? (tx.creditor && tx.creditor.name) : (tx.debtor && tx.debtor.name);
     const place = cleanPlace(counter || remit || tx.bank_transaction_code?.description || 'Unknown');
-    return { bankId: txId(tx), dir: dir === 'DBIT' ? 'out' : 'in', amount: r2(amount), date, place, note: remit.slice(0, 140), pending: tx.status === 'PDNG' || tx.status === 'HOLD', pendingRef: tx.pending_ref || null };
+    return { bankId: txId(tx), dir: dir === 'DBIT' ? 'out' : 'in', amount: r2(amount), date, paid, place, note: remit.slice(0, 140), pending: tx.status === 'PDNG' || tx.status === 'HOLD', pendingRef: tx.pending_ref || null };
   }
 
   function matchesIgnore(m, rules) {
@@ -1122,6 +1137,16 @@
     for (const e of data.expenses) if (e.bankId) byBankId.set(e.bankId, e);
     for (const e of data.incomes) if (e.bankId) byBankId.set(e.bankId, e);
     const seenPending = new Set();
+    // The bank's text says when a payment was really made: put the entry on that day. Once per payment, so a date you
+    // change yourself stays. One from the phone moves only when the bank's time is clearly earlier (hours, not a
+    // different clock); one typed by hand never does. Never into a locked month.
+    const setPaidDay = (e, m, typed) => {
+      if (!m.paid || m.pending || e.paidDay) return;
+      e.paidDay = true;
+      if (typed || m.paid.day >= e.date || m.paid.day < o.start || (o.lockedTo && m.paid.day <= o.lockedTo)) return;
+      if (e.liveId && !(m.paid.at && createdAt(e) - Date.parse(m.paid.at + 'Z') > 6 * 3600e3)) return;
+      e.date = m.paid.day; res.moved = !res.moved || e.date < res.moved ? e.date : res.moved;
+    };
     // posted ones first, so a payment that is already final never gets added as pending
     const list = mapped.slice().sort((a, b) => (a.pending ? 1 : 0) - (b.pending ? 1 : 0));
     const finalisedRefs = new Set(list.filter((m) => !m.pending && m.pendingRef).map((m) => m.pendingRef));
@@ -1136,7 +1161,8 @@
         // the amount follows the bank; the date stays the day the payment first showed up (never moves later)
         if (ex) { if (!ex.edited && ex.amount !== m.amount) { ex.amount = m.amount; res.updated++; } continue; }
       } else {
-        if (ignored.has(m.bankId) || byBankId.has(m.bankId)) continue;
+        if (ignored.has(m.bankId)) continue;
+        if (byBankId.has(m.bankId)) { if (m.dir === 'out') setPaidDay(byBankId.get(m.bankId), m); continue; }
         if (m.pendingRef && ignored.has(m.pendingRef)) { data.ignoredBankIds.push(m.bankId); ignored.add(m.bankId); continue; }
         let was = m.pendingRef && byBankId.get(m.pendingRef);
         if (!was && o.withPending && m.dir === 'out') was = findPendingFor(data.expenses, m);
@@ -1147,7 +1173,9 @@
           was.bankId = m.bankId; delete was.pending; delete was.pendingLink;
           // (edited can mean only its category: the amount is yours only when it differs from the reserved one)
           const resAmt = /^h~[^~]*~([\d.]+)~/.exec(String(oldId || ''));
-          if (!was.edited || (resAmt && Math.abs(num(resAmt[1]) - num(was.amount)) <= 0.005)) was.amount = m.amount; // the date stays where the payment first showed up
+          if (!was.edited || (resAmt && Math.abs(num(resAmt[1]) - num(was.amount)) <= 0.005)) was.amount = m.amount;
+          // the date stays where the payment first showed up, unless it was really made earlier
+          setPaidDay(was, m);
           res.updated++; continue;
         }
       }
@@ -1158,10 +1186,11 @@
           dup.bankId = m.bankId; dup.bankPlace = m.place; byBankId.set(m.bankId, dup); res.matched++;
           // linked to a reservation: remember it, so the final payment takes this same entry over later
           if (m.pending) { dup.pending = true; dup.pendingLink = true; }
+          setPaidDay(dup, m, !dup.liveId);
           continue;
         }
         const rec = { id: o.newId(), date: m.date, amount: m.amount, place: m.place, note: m.note, bankId: m.bankId };
-        if (m.pending) { rec.pending = true; rec.bankPlace = m.place; }
+        if (m.pending) { rec.pending = true; rec.bankPlace = m.place; } else if (m.paid) rec.paidDay = true;
         data.expenses.push(rec); byBankId.set(m.bankId, rec); res.added++;
       } else if (o.importIncome) {
         const dupIn = findDuplicateForBank(data.incomes, m);

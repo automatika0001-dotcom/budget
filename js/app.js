@@ -2896,9 +2896,11 @@
       // Same purchase already logged live (Google Wallet) or by hand? It is linked instead of added twice.
       const idsBefore = new Set(state.expenses.map((x) => x.id));
       const res = L.applyBankTransactions(state, mapped, {
-        start, from: from < start ? start : from, earlyFrom, ignore: bk.ignore, importIncome: bk.importIncome, withPending: true,
+        start, from: from < start ? start : from, earlyFrom, lockedTo: Object.values(state.closed || {}).reduce((a, c) => (c && c.end > a ? c.end : a), ''), ignore: bk.ignore, importIncome: bk.importIncome, withPending: true,
         newId: uid, kindOf: (rec) => guessKind(rec, state.settings, state.incomes)
       });
+      // payments moved to the day they were made: work the daily limits out again from that day
+      if (res.moved) for (const d in state.dayLimits || {}) if (d >= res.moved) delete state.dayLimits[d];
       const added = res.added, addedIn = res.addedIn, matched = res.matched;
       if (!errors.length) bk.dedupeV1 = true;
       if (res.merged) toast(`Removed ${res.merged} duplicate payment${res.merged === 1 ? '' : 's'}`, 5000);

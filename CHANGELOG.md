@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.58.5 (2026-12-26)
+- Bank sync: a payment counts on the day it was made (from the bank's own text), not the day the bank booked it. Payments from the last days are moved to the right day on the next sync, and the daily limits since then are worked out again. Closed months and dates you set yourself don't change.
+
 ## 1.58.4 (2026-12-23)
 - Stats: the month arrows are right under the calendar, easier to reach. The calendar is always six weeks high, so they don't move between months. Year view keeps them on top.
 

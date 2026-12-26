@@ -728,6 +728,22 @@ t('a recategorised payment still follows the final bank amount; a typed amount s
     return d.expenses.map((e) => e.amount); };
   assert.deepStrictEqual(run(20), [20.6]); assert.deepStrictEqual(run(19), [19]);
 });
+t('a bank payment counts on the day it was made, not when the bank booked it', () => {
+  const tx = (id, amt, booked, text, st) => L.mapTransaction({ transaction_id: id, transaction_amount: { amount: String(amt) }, credit_debit_indicator: 'DBIT', booking_date: booked, creditor: { name: 'BUS' }, remittance_information: [text], status: st || 'BOOK' });
+  const text = 'RO1L01 24/12/2026 06:22  karte...1 BUS/Talsi/LVA';
+  const o = { start: '2026-10-01', from: '2026-12-20', withPending: true, newId: () => 'n', lockedTo: '2026-12-16' };
+  const run = (exp, list, oo) => { const d = { expenses: exp, incomes: [], ignoredBankIds: [] }; const r = L.applyBankTransactions(d, list, Object.assign({}, o, oo)); return [d.expenses.map((e) => e.date).join(), r.moved, d]; };
+  assert.strictEqual(run([], [tx('a', 6.3, '2026-12-25', text)])[0], '2026-12-24'); // new
+  let r = run([{ id: 'x', bankId: 'a', date: '2026-12-25', amount: 6.3, place: 'BUS' }], [tx('a', 6.3, '2026-12-25', text)]); // already in the app: repaired
+  assert.deepStrictEqual(r.slice(0, 2), ['2026-12-24', '2026-12-24']);
+  r[2].expenses[0].date = '2026-12-26'; L.applyBankTransactions(r[2], [tx('a', 6.3, '2026-12-25', text)], o); assert.strictEqual(r[2].expenses[0].date, '2026-12-26'); // your own change stays
+  assert.strictEqual(run([{ id: 'x', bankId: 'h~2026-12-25~6.30~DBIT~BUS~~', pending: true, date: '2026-12-25', amount: 6.3, place: 'BUS' }], [tx('a', 6.3, '2026-12-26', text)])[0], '2026-12-24'); // was reserved
+  const live = (iso) => [{ id: 'x', liveId: 'p:1:1', created: Date.parse(iso), date: '2026-12-25', amount: 6.3, place: 'BUS' }];
+  assert.strictEqual(run(live('2026-12-25T10:00:00Z'), [tx('a', 6.3, '2026-12-26', text)])[0], '2026-12-24'); // phone told a day late
+  assert.strictEqual(run(live('2026-12-24T23:30:00Z'), [tx('a', 6.3, '2026-12-26', 'X 24/12/2026 23:30  karte')])[0], '2026-12-25'); // same moment, other clock
+  assert.strictEqual(run([{ id: 'x', date: '2026-12-25', amount: 6.3, place: 'BUS' }], [tx('a', 6.3, '2026-12-26', text)])[0], '2026-12-25'); // typed by hand
+  assert.strictEqual(run([{ id: 'x', bankId: 'a', date: '2026-12-25', amount: 6.3, place: 'BUS' }], [tx('a', 6.3, '2026-12-25', text)], { lockedTo: '2026-12-24' })[0], '2026-12-25'); // locked month
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----
