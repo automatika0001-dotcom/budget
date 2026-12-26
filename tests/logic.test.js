@@ -736,6 +736,7 @@ t('a bank payment counts on the day it was made, not when the bank booked it', (
   assert.strictEqual(run([], [tx('a', 6.3, '2026-12-25', text)])[0], '2026-12-24'); // new
   let r = run([{ id: 'x', bankId: 'a', date: '2026-12-25', amount: 6.3, place: 'BUS' }], [tx('a', 6.3, '2026-12-25', text)]); // already in the app: repaired
   assert.deepStrictEqual(r.slice(0, 2), ['2026-12-24', '2026-12-24']);
+  assert.deepStrictEqual([r[2].expenses[0].bankDay, r[2].expenses[0].bankText], ['2026-12-25', text]);
   r[2].expenses[0].date = '2026-12-26'; L.applyBankTransactions(r[2], [tx('a', 6.3, '2026-12-25', text)], o); assert.strictEqual(r[2].expenses[0].date, '2026-12-26'); // your own change stays
   assert.strictEqual(run([{ id: 'x', bankId: 'h~2026-12-25~6.30~DBIT~BUS~~', pending: true, date: '2026-12-25', amount: 6.3, place: 'BUS' }], [tx('a', 6.3, '2026-12-26', text)])[0], '2026-12-24'); // was reserved
   const live = (iso) => [{ id: 'x', liveId: 'p:1:1', created: Date.parse(iso), date: '2026-12-25', amount: 6.3, place: 'BUS' }];

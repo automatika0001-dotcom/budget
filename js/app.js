@@ -1873,6 +1873,7 @@
         <div class="field"><label>Date</label><input id="eDate" type="date" value="${e.date}" ${locked ? 'disabled' : ''}></div>
         <div class="field"><label>Note</label><input id="eNote" value="${esc(e.note)}"></div>
       </div>
+      ${e.bankDay ? `<p class="small muted" id="eBank" style="margin:-4px 0 10px;overflow-wrap:anywhere">Booked by the bank ${dShort(e.bankDay)}${e.liveId ? `, phone told ${dShort(L.todayStr(new Date(L.createdAt(e))))}` : ''}. Bank text: ${esc(e.bankText || 'none')}</p>` : ''}
       <div class="field"><label>Category</label><select id="eInd">${(() => {
         const cfg = state.settings.industry, I = window.Industry;
         const auto = I.autoIndustry(e, cfg), names = Object.fromEntries(I.allIndustries(cfg).map((x) => [x.id, x.name]));

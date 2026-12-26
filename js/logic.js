@@ -991,7 +991,7 @@
     const paid = dir === 'DBIT' ? paidOn(tx, booked, remit) : null, date = paid ? paid.day : booked;
     const counter = dir === 'DBIT' ? (tx.creditor && tx.creditor.name) : (tx.debtor && tx.debtor.name);
     const place = cleanPlace(counter || remit || tx.bank_transaction_code?.description || 'Unknown');
-    return { bankId: txId(tx), dir: dir === 'DBIT' ? 'out' : 'in', amount: r2(amount), date, paid, place, note: remit.slice(0, 140), pending: tx.status === 'PDNG' || tx.status === 'HOLD', pendingRef: tx.pending_ref || null };
+    return { bankId: txId(tx), dir: dir === 'DBIT' ? 'out' : 'in', amount: r2(amount), date, paid, booked, place, note: remit.slice(0, 140), pending: tx.status === 'PDNG' || tx.status === 'HOLD', pendingRef: tx.pending_ref || null };
   }
 
   function matchesIgnore(m, rules) {
@@ -1141,6 +1141,8 @@
     // change yourself stays. One from the phone moves only when the bank's time is clearly earlier (hours, not a
     // different clock); one typed by hand never does. Never into a locked month.
     const setPaidDay = (e, m, typed) => {
+      // what the bank itself says about it (shown in the payment), also when the entry came from the phone
+      if (!m.pending) { e.bankText = m.note; e.bankDay = m.booked; }
       if (!m.paid || m.pending || e.paidDay) return;
       e.paidDay = true;
       if (typed || m.paid.day >= e.date || m.paid.day < o.start || (o.lockedTo && m.paid.day <= o.lockedTo)) return;
@@ -1190,7 +1192,7 @@
           continue;
         }
         const rec = { id: o.newId(), date: m.date, amount: m.amount, place: m.place, note: m.note, bankId: m.bankId };
-        if (m.pending) { rec.pending = true; rec.bankPlace = m.place; } else if (m.paid) rec.paidDay = true;
+        if (m.pending) { rec.pending = true; rec.bankPlace = m.place; } else { if (m.paid) rec.paidDay = true; rec.bankText = m.note; rec.bankDay = m.booked; }
         data.expenses.push(rec); byBankId.set(m.bankId, rec); res.added++;
       } else if (o.importIncome) {
         const dupIn = findDuplicateForBank(data.incomes, m);

@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.58.6 (2026-12-26)
+- Payment screen: shows when the bank booked it, when the phone reported it and the bank's own text, to see why a payment is on a certain day.
+
 ## 1.58.5 (2026-12-26)
 - Bank sync: a payment counts on the day it was made (from the bank's own text), not the day the bank booked it. Payments from the last days are moved to the right day on the next sync, and the daily limits since then are worked out again. Closed months and dates you set yourself don't change.
 
