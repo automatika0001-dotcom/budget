@@ -708,7 +708,8 @@
     const perEnd = ledger.current ? ledger.current.end : from, typ = typicalDaily(ledger);
     let dd = num(debt), a = num(avail), d = from;
     const afterOn = (day) => (day <= perEnd ? r2(Math.max(0, a) / Math.max(1, budgetDaysBetween(day, perEnd, isHol))) : typ);
-    if (dd <= 0.004) return { date: null, days: 0, after: afterOn(from), availAfter: a };
+    const steps = []; // what's still missing at the end of each day
+    if (dd <= 0.004) return { date: null, days: 0, after: afterOn(from), availAfter: a, steps };
     for (let g = 0; g < 3000; g++, d = addDays(d, 1)) {
       if (isHol(d)) continue;
       const inMonth = d <= perEnd;
@@ -720,7 +721,8 @@
       if (back <= 0.004 && !inMonth) return null;
       if (inMonth) a -= raw - t;
       dd = r2(dd - back);
-      if (dd <= 0.004) return { date: d, days: diffDays(countFrom, d) + 1, after: afterOn(addDays(d, 1)), availAfter: a }; // availAfter: this month's money left the next morning
+      steps.push({ date: d, missing: Math.max(0, dd), limit: r2(raw - t) });
+      if (dd <= 0.004) return { date: d, days: diffDays(countFrom, d) + 1, after: afterOn(addDays(d, 1)), availAfter: a, steps }; // availAfter: this month's money left the next morning
     }
     return null;
   }
@@ -766,7 +768,9 @@
       const inMonth = ledger.current && nextDate <= ledger.current.end;
       return r2(nextRaw - take(nextDate, nextRaw, missing, isHol(nextDate), inMonth ? pace : 0));
     };
-    return { byDay, today: t, debt: r2(debt), missing: r2(missing), done, eta: forecast && forecast.date, etaDays: forecast ? forecast.days : null, after: forecast ? forecast.after : null, availAfter: forecast ? forecast.availAfter : null, nextLimit, take };
+    // every day's end from today on, each one spent right up to its budget (today: what was really spent, if more)
+    const steps = t && forecast ? [{ date: today, missing, limit: t.holiday ? 0 : t.limit }].concat(missing > 0.004 ? forecast.steps || [] : []) : [];
+    return { steps, byDay, today: t, debt: r2(debt), missing: r2(missing), done, eta: forecast && forecast.date, etaDays: forecast ? forecast.days : null, after: forecast ? forecast.after : null, availAfter: forecast ? forecast.availAfter : null, nextLimit, take };
   }
 
   /**

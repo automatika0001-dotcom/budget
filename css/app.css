@@ -361,3 +361,10 @@ a.btn.primary { color: var(--accent-ink); }
 /* a press shows at once */
 .btn:active, .icon-btn:active, .fab:active, .tabbar button:active, .seg button:active, .cal .day:active, .item:active, .row.tappable:active { opacity: .6; }
 .icon-btn:disabled { opacity: .35; }
+/* catch-up and buffer bars: a divider where each day ends, amounts under them */
+.mbar.days { cursor: pointer; }
+.mbar.days .mbar-track { position: relative; }
+.mbar-track > i { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--text); opacity: .55; }
+.mbar-days { position: relative; height: 28px; margin-top: 3px; font-size: 10px; line-height: 1.25; color: var(--muted); }
+.mbar-days span { position: absolute; top: 0; white-space: nowrap; text-align: center; }
+.mbar-days b { display: block; color: var(--text); font-weight: 600; }

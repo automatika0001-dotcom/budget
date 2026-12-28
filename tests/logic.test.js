@@ -745,6 +745,13 @@ t('a bank payment counts on the day it was made, not when the bank booked it', (
   assert.strictEqual(run([{ id: 'x', date: '2026-12-25', amount: 6.3, place: 'BUS' }], [tx('a', 6.3, '2026-12-26', text)])[0], '2026-12-25'); // typed by hand
   assert.strictEqual(run([{ id: 'x', bankId: 'a', date: '2026-12-25', amount: 6.3, place: 'BUS' }], [tx('a', 6.3, '2026-12-25', text)], { lockedTo: '2026-12-24' })[0], '2026-12-25'); // locked month
 });
+t('catch-up steps: one per day, ending at 0 on the done date; overspending today moves them', () => {
+  const st = (x) => ({ settings: { payDay: 17, monthlySaving: 0, startDate: '2026-11-17', statsFrom: '2026-11-17' }, adjustments: [], reserves: [], incomes: [{ id: 's', date: '2026-11-17', amount: 600, source: 'X', note: 'Darba alga' }], expenses: [{ id: 'e', date: '2026-11-18', amount: 100, place: 'Shop' }].concat(x ? [{ id: 'f', date: '2026-11-20', amount: x, place: 'Shop' }] : []) });
+  const plan = (x) => { const l = L.buildLedger(st(x), '2026-11-20'), g = L.paceGap(l, '2026-11-20', '2026-11-19'); return L.catchupPlan(l, { on: true, start: '2026-11-20', debt: g.gap, budget: 5, min: 5, keepFloor: true, paceDay: g.rate }, '2026-11-20'); };
+  const a = plan(0), b = plan(30);
+  for (const p of [a, b]) { const z = p.steps[p.steps.length - 1]; assert.strictEqual(z.date, p.eta); near(z.missing, 0); near(p.steps[0].missing, p.missing); }
+  assert.ok(b.steps.length > a.steps.length); near(b.steps[0].missing - a.steps[0].missing, 25);
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

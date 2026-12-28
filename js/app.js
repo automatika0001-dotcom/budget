@@ -513,7 +513,20 @@
     if (missing <= 0.004) { eta = today; etaDays = 1; }
     else if (limit > min + 0.004 && goalDate > today) { eta = goalDate; etaDays = L.diffDays(today, goalDate) + 1; }
     else if (rate - min > 0.004) { const k = Math.ceil(missing / (rate - min) - 1e-9); etaDays = k + 1; eta = L.addDays(today, k); }
+    // every day's end from today on, each one spent right up to its budget (today: what was really spent, if more)
+    const steps = [{ date: today, missing, limit }], perEnd = ledger.current.end;
+    let m = missing, a = raw * Math.max(1, L.budgetDaysBetween(today, perEnd, isHol)) - used;
+    for (let d = L.addDays(today, 1), i = 0; m > 0.004 && i < 400; d = L.addDays(d, 1), i++) {
+      if (isHol(d)) continue;
+      const lim = limitFor(d, d <= perEnd ? Math.max(0, a) / Math.max(1, L.budgetDaysBetween(d, perEnd, isHol)) : rate, m);
+      if (rate - lim <= 0.004) break;
+      a -= lim; m = L.r2(Math.max(0, m - (rate - lim)));
+      steps.push({ date: d, missing: m, limit: lim });
+    }
+    // the done date is the day this plan gets there (the daily budget you set can push it past the goal date)
+    if (m <= 0.004) { eta = steps[steps.length - 1].date; etaDays = L.diffDays(today, eta) + 1; }
     return {
+      steps,
       today: { raw, take: L.r2(raw - limit), limit, debtBefore: need, spent: t0.spent, holiday: hol },
       missing, eta, etaDays, rate, perDay, after: L.r2(rate), done: false,
       nextLimit: (date, nextRaw, n) => (putTonight > 0.004 ? Math.max(0, L.r2(nextRaw - putTonight / Math.max(1, n || 1))) : limitFor(date, nextRaw, missing)),
@@ -557,6 +570,31 @@
     return `<div class="mbar ${cls || ''}"><div class="mbar-top"><span>${label}</span><span class="num"><b>${money(done)}</b> / ${money(total)}</span></div>
       <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div></div></div>`;
   }
+  // The same bar with a divider where each coming day ends, if you stay within that day's budget. The plan already
+  // counts what's spent today, so going over moves them all. Amounts under the ones that fit; tap for every day.
+  const barDays = {}; // id -> what the sheet shows
+  function barDaysHtml(id, label, done, total, cls, steps) {
+    const at = (steps || []).map((x) => ({ date: x.date, limit: x.limit, have: L.r2(Math.max(0, total - x.missing)) }));
+    barDays[id] = { label, total, at };
+    if (!at.length || !(total > 0)) return barHtml(label, done, total, cls);
+    let lines = '', labels = '', lastLine = -9, lastLabel = -99;
+    at.forEach((x, i) => {
+      const p = Math.min(100, (x.have / total) * 100), end = i === at.length - 1;
+      if (p > 0.5 && p < 99.5 && p - lastLine >= 1.5) { lines += `<i style="left:${p.toFixed(1)}%"></i>`; lastLine = p; }
+      if (p > 0.5 && (end || (p - lastLabel >= 15 && p <= 85))) {
+        labels += `<span class="num" style="${p > 93 ? 'right:0' : p < 7 ? 'left:0' : `left:${p.toFixed(1)}%;transform:translateX(-50%)`}">${x.date === today ? 'today' : dShort(x.date)}<b>${x.have.toFixed(2).replace('.', ',')}</b></span>`;
+        lastLabel = p;
+      }
+    });
+    const pct = Math.max(0, Math.min(100, (done / total) * 100));
+    return `<div class="mbar days ${cls || ''}" data-bar="${id}"><div class="mbar-top"><span>${label}</span><span class="num"><b>${money(done)}</b> / ${money(total)}</span></div>
+      <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div>${lines}</div>${labels ? `<div class="mbar-days">${labels}</div>` : ''}</div>`;
+  }
+  function openBarDays(id) {
+    const x = barDays[id]; if (!x || !x.at.length) return;
+    openSheet(`<h3>${x.label}</h3><p class="small muted">What you'll have at the end of each day if you stay within its budget.</p>
+      <div class="list">${x.at.map((r) => `<div class="row"><span class="label">${r.date === today ? 'Today' : dShort(r.date)}<span class="small" style="display:block">Budget ${money(r.limit)}</span></span><b class="num">${money(r.have)}</b></div>`).join('')}</div>`, () => {});
+  }
   // boxes: [[label, value, class], ...]
   const boxesHtml = (items) => `<div class="kv">${items.filter(Boolean).map(([k, v, c]) => `<div class="kv-box"><div class="kv-k">${k}</div><div class="kv-v num ${c || ''}">${v}</div></div>`).join('')}</div>`;
   const days = (n) => `${n} day${n === 1 ? '' : 's'}`;
@@ -585,10 +623,11 @@
       // how much there was to catch up when it started: kept while it runs, so the bar fills as you pay it back
       const tr = state.settings.cuTrack;
       if (!tr || tr.per !== ledger.current.start || behind > L.num(tr.total) + 0.004 || tr.done) { state.settings.cuTrack = { per: ledger.current.start, total: L.r2(behind) }; save(); }
-      const total = L.num(state.settings.cuTrack.total);
+      // over today's budget by more than was ever behind: the bar grows with it, live
+      const total = Math.max(L.num(state.settings.cuTrack.total), L.num(ap.missing));
       // once caught up: the budget from the day after (not the catch-up budget again)
       const next = ap.missing <= 0.004 || !ap.eta || ap.after === null || ap.after === undefined ? null : ['After', `${money(ap.after)}<span class="kv-sub">from ${dShort(L.addDays(ap.eta, 1))}</span>`];
-      cu = barHtml('Caught up', L.r2(Math.max(0, total - ap.missing)), total) +
+      cu = barDaysHtml('cu', 'Caught up', L.r2(Math.max(0, total - ap.missing)), total, '', ap.steps) +
         boxesHtml([['Budget today', money(t.limit)], next, ['Done at', ap.missing <= 0.004 ? 'today' : ap.eta ? dShort(ap.eta) : 'never', ap.eta || ap.missing <= 0.004 ? '' : 'bad']]) +
         `<button class="link-btn" id="cuSet">Change budget or days</button>`;
     } else if (autoOn()) {
@@ -603,7 +642,7 @@
     if (bf.autoOff) bu += `<div class="kv-note">Buffer off while you catch up: it switches back on when you're caught up.</div>`;
     if (modeOn() === 'buffer' && cp) {
       const after = cp.eta ? cp.after : null; // back to the even pace (the buffer is put aside, not in it)
-      bu += barHtml(bf.builtOn ? 'Refilling buffer' : 'Building buffer', Math.min(total, bufHaveLive()), total, 'orange') +
+      bu += barDaysHtml('bu', bf.builtOn ? 'Refilling buffer' : 'Building buffer', Math.min(total, bufHaveLive()), total, 'orange', cp.steps) +
         boxesHtml([['Budget today', money(ts.dailyAllowance)], ['Done at', cp.eta ? `${dShort(cp.eta)}<span class="kv-sub">${days(cp.etaDays)}</span>` : 'never', cp.eta ? '' : 'bad'], after !== null ? ['After', `${money(after)}<span class="kv-sub">a day</span>`] : null]) +
         `<button class="link-btn" id="bfEdit">Change</button>`;
     } else if (held > 0.004 || (modeOn() === 'buffer' && !(cp0 && cp0.auto))) {
@@ -631,6 +670,7 @@
         toast(left > 0.004 ? `Buffer off: ${money(left)} back in your budget` : 'Buffer off');
       }
     };
+    $$('.mbar.days', v).forEach((x) => (x.onclick = () => openBarDays(x.dataset.bar)));
     const be = $('#bfEdit', v); if (be) be.onclick = () => openBuffer(ts, true);
     const cs = $('#cuSet', v); if (cs) cs.onclick = () => openCatchupSet();
   }

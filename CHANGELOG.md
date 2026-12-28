@@ -2,6 +2,10 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.59.0 (2026-12-28)
+- Catch-up and buffer bars: a divider where each day ends if you stay within its budget, with the amount under it. Overspending moves them right away. Tap the bar for every day with its budget.
+- Buffer: "Done at" was too early after a big overspend; it now follows the same day-by-day plan.
+
 ## 1.58.8 (2026-12-26)
 - Today, This month: the bar is orange when you're over the even pace, green when not (red only when P.R.S.I. is all spent). Its mark is the even pace, same as Stats.
 
