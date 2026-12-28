@@ -584,12 +584,13 @@
     pos.forEach((p, k) => { lab[k] = Math.max(half, p, k ? lab[k - 1] + gap : 0); });
     for (let k = n - 1; k >= 0; k--) lab[k] = Math.min(lab[k], 100 - half - (n - 1 - k) * gap);
     const cents = !(n > 7 && total >= 100); // 11 amounts like 141,77 don't fit next to each other
+    // (more than 8 days: the month goes under the day number, side by side they wouldn't fit)
     const lines = pos.map((p) => (p > 0.3 && p < 99.7 ? `<i style="left:${p.toFixed(1)}%"></i>` : '')).join('');
     const joins = `<svg class="mbar-join" viewBox="0 0 100 8" preserveAspectRatio="none">${pos.map((p, k) => `<path d="M${p.toFixed(1)} 0L${lab[k].toFixed(1)} 8"/>`).join('')}</svg>`;
-    const labels = show.map((x, k) => `<span class="num" style="left:${lab[k].toFixed(1)}%">${x.date === today ? 'today' : L.parse(x.date).getUTCDate()}<b>${cents ? x.have.toFixed(2).replace('.', ',') : Math.round(x.have)}</b></span>`).join('');
+    const labels = show.map((x, k) => `<span class="num" style="left:${lab[k].toFixed(1)}%">${x.date === today ? 'today' : dShort(x.date).replace(' ', n > 8 ? '<br>' : ' ')}<b>${cents ? x.have.toFixed(2).replace('.', ',') : Math.round(x.have)}</b></span>`).join('');
     const pct = Math.max(0, Math.min(100, (done / total) * 100));
     return `<div class="mbar days ${cls || ''}" data-bar="${id}"><div class="mbar-top"><span>${label}</span><span class="num"><b>${money(done)}</b> / ${money(total)}</span></div>
-      <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div>${lines}</div>${joins}<div class="mbar-days">${labels}</div></div>`;
+      <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div>${lines}</div>${joins}<div class="mbar-days ${n > 8 ? 'tall' : ''}">${labels}</div></div>`;
   }
   function openBarDays(id) {
     const x = barDays[id]; if (!x || !x.at.length) return;

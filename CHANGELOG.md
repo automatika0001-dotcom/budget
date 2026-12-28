@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.59.2 (2026-12-28)
+- Catch-up and buffer bars: labels show the month too (29 Dec).
+
 ## 1.59.1 (2026-12-28)
 - Catch-up and buffer bars: every day has its own divider and amount, for today and the next 10 days.
 
