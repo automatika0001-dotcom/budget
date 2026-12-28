@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.59.3 (2026-12-28)
+- Catch-up and buffer bars: "Today" with a capital T, also in "Done at".
+
 ## 1.59.2 (2026-12-28)
 - Catch-up and buffer bars: labels show the month too (29 Dec).
 

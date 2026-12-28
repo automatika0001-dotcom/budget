@@ -587,7 +587,7 @@
     // (more than 8 days: the month goes under the day number, side by side they wouldn't fit)
     const lines = pos.map((p) => (p > 0.3 && p < 99.7 ? `<i style="left:${p.toFixed(1)}%"></i>` : '')).join('');
     const joins = `<svg class="mbar-join" viewBox="0 0 100 8" preserveAspectRatio="none">${pos.map((p, k) => `<path d="M${p.toFixed(1)} 0L${lab[k].toFixed(1)} 8"/>`).join('')}</svg>`;
-    const labels = show.map((x, k) => `<span class="num" style="left:${lab[k].toFixed(1)}%">${x.date === today ? 'today' : dShort(x.date).replace(' ', n > 8 ? '<br>' : ' ')}<b>${cents ? x.have.toFixed(2).replace('.', ',') : Math.round(x.have)}</b></span>`).join('');
+    const labels = show.map((x, k) => `<span class="num" style="left:${lab[k].toFixed(1)}%">${x.date === today ? 'Today' : dShort(x.date).replace(' ', n > 8 ? '<br>' : ' ')}<b>${cents ? x.have.toFixed(2).replace('.', ',') : Math.round(x.have)}</b></span>`).join('');
     const pct = Math.max(0, Math.min(100, (done / total) * 100));
     return `<div class="mbar days ${cls || ''}" data-bar="${id}"><div class="mbar-top"><span>${label}</span><span class="num"><b>${money(done)}</b> / ${money(total)}</span></div>
       <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div>${lines}</div>${joins}<div class="mbar-days ${n > 8 ? 'tall' : ''}">${labels}</div></div>`;
@@ -630,7 +630,7 @@
       // once caught up: the budget from the day after (not the catch-up budget again)
       const next = ap.missing <= 0.004 || !ap.eta || ap.after === null || ap.after === undefined ? null : ['After', `${money(ap.after)}<span class="kv-sub">from ${dShort(L.addDays(ap.eta, 1))}</span>`];
       cu = barDaysHtml('cu', 'Caught up', L.r2(Math.max(0, total - ap.missing)), total, '', ap.steps) +
-        boxesHtml([['Budget today', money(t.limit)], next, ['Done at', ap.missing <= 0.004 ? 'today' : ap.eta ? dShort(ap.eta) : 'never', ap.eta || ap.missing <= 0.004 ? '' : 'bad']]) +
+        boxesHtml([['Budget today', money(t.limit)], next, ['Done at', ap.missing <= 0.004 ? 'Today' : ap.eta ? dShort(ap.eta) : 'never', ap.eta || ap.missing <= 0.004 ? '' : 'bad']]) +
         `<button class="link-btn" id="cuSet">Change budget or days</button>`;
     } else if (autoOn()) {
       if (state.settings.cuTrack) { delete state.settings.cuTrack; save(); }
