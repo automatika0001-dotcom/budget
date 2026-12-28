@@ -571,24 +571,25 @@
       <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div></div></div>`;
   }
   // The same bar with a divider where each coming day ends, if you stay within that day's budget. The plan already
-  // counts what's spent today, so going over moves them all. Amounts under the ones that fit; tap for every day.
+  // counts what's spent today, so going over moves them all. Tap for the budgets too.
   const barDays = {}; // id -> what the sheet shows
   function barDaysHtml(id, label, done, total, cls, steps) {
     const at = (steps || []).map((x) => ({ date: x.date, limit: x.limit, have: L.r2(Math.max(0, total - x.missing)) }));
     barDays[id] = { label, total, at };
     if (!at.length || !(total > 0)) return barHtml(label, done, total, cls);
-    let lines = '', labels = '', lastLine = -9, lastLabel = -99;
-    at.forEach((x, i) => {
-      const p = Math.min(100, (x.have / total) * 100), end = i === at.length - 1;
-      if (p > 0.5 && p < 99.5 && p - lastLine >= 1.5) { lines += `<i style="left:${p.toFixed(1)}%"></i>`; lastLine = p; }
-      if (p > 0.5 && (end || (p - lastLabel >= 15 && p <= 85))) {
-        labels += `<span class="num" style="${p > 93 ? 'right:0' : p < 7 ? 'left:0' : `left:${p.toFixed(1)}%;transform:translateX(-50%)`}">${x.date === today ? 'today' : dShort(x.date)}<b>${x.have.toFixed(2).replace('.', ',')}</b></span>`;
-        lastLabel = p;
-      }
-    });
+    // every day has a divider and a label (today and the next 10 days); labels that would overlap are spread out,
+    // each one joined to its divider by a thin line
+    const show = at.filter((x) => L.diffDays(today, x.date) <= 10), n = show.length, gap = Math.min(10.5, 100 / n), half = gap / 2;
+    const pos = show.map((x) => Math.max(0, Math.min(100, (x.have / total) * 100))), lab = [];
+    pos.forEach((p, k) => { lab[k] = Math.max(half, p, k ? lab[k - 1] + gap : 0); });
+    for (let k = n - 1; k >= 0; k--) lab[k] = Math.min(lab[k], 100 - half - (n - 1 - k) * gap);
+    const cents = !(n > 7 && total >= 100); // 11 amounts like 141,77 don't fit next to each other
+    const lines = pos.map((p) => (p > 0.3 && p < 99.7 ? `<i style="left:${p.toFixed(1)}%"></i>` : '')).join('');
+    const joins = `<svg class="mbar-join" viewBox="0 0 100 8" preserveAspectRatio="none">${pos.map((p, k) => `<path d="M${p.toFixed(1)} 0L${lab[k].toFixed(1)} 8"/>`).join('')}</svg>`;
+    const labels = show.map((x, k) => `<span class="num" style="left:${lab[k].toFixed(1)}%">${x.date === today ? 'today' : L.parse(x.date).getUTCDate()}<b>${cents ? x.have.toFixed(2).replace('.', ',') : Math.round(x.have)}</b></span>`).join('');
     const pct = Math.max(0, Math.min(100, (done / total) * 100));
     return `<div class="mbar days ${cls || ''}" data-bar="${id}"><div class="mbar-top"><span>${label}</span><span class="num"><b>${money(done)}</b> / ${money(total)}</span></div>
-      <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div>${lines}</div>${labels ? `<div class="mbar-days">${labels}</div>` : ''}</div>`;
+      <div class="mbar-track"><div class="mbar-fill" style="width:${pct.toFixed(1)}%"></div>${lines}</div>${joins}<div class="mbar-days">${labels}</div></div>`;
   }
   function openBarDays(id) {
     const x = barDays[id]; if (!x || !x.at.length) return;

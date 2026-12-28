@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.59.1 (2026-12-28)
+- Catch-up and buffer bars: every day has its own divider and amount, for today and the next 10 days.
+
 ## 1.59.0 (2026-12-28)
 - Catch-up and buffer bars: a divider where each day ends if you stay within its budget, with the amount under it. Overspending moves them right away. Tap the bar for every day with its budget.
 - Buffer: "Done at" was too early after a big overspend; it now follows the same day-by-day plan.
