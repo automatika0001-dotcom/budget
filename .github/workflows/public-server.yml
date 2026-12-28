@@ -1,0 +1,33 @@
+# Puts the public app's server (worker-public/) on Cloudflare. Needs one repo secret: CLOUDFLARE_API_TOKEN
+# (Cloudflare > My Profile > API Tokens > Create > template "Edit Cloudflare Workers"). Without it nothing happens.
+name: Deploy public server
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [main]
+    paths: ['worker-public/**', '.github/workflows/public-server.yml']
+
+permissions:
+  contents: read
+
+jobs:
+  deploy:
+    runs-on: ubuntu-latest
+    env:
+      CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+    defaults:
+      run:
+        working-directory: worker-public
+    steps:
+      - uses: actions/checkout@v4
+      - name: Deploy
+        run: |
+          if [ -z "$CLOUDFLARE_API_TOKEN" ]; then echo "::notice::CLOUDFLARE_API_TOKEN is not set yet, nothing deployed"; exit 0; fi
+          kv() { (cd "$RUNNER_TEMP" && npx --yes wrangler@4 kv namespace "$@"); }
+          find_id() { kv list | python3 -c "import json,sys; t=sys.stdin.read(); print(next((x['id'] for x in json.loads(t[t.index('['):]) if x['title']=='cbudget-public'), ''))"; }
+          id=$(find_id)
+          if [ -z "$id" ]; then kv create cbudget-public; id=$(find_id); fi
+          if [ -z "$id" ]; then echo "::error::Could not create the storage"; exit 1; fi
+          sed -i "s/KV_ID/$id/" wrangler.toml
+          npx --yes wrangler@4 deploy --keep-vars

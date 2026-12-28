@@ -2,6 +2,15 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.60.0 (2026-12-28)
+- Public app (test): its own download, address (public/), storage, server (worker-public/) and purple icon. Uses the same code, so updates reach both apps. No investments, own bank keys, owner mode or find my phone in it.
+- Public app: tap a bank and log in (Latvia, Lithuania, Estonia, USA). Subscription 1 € a month or 9,60 € a year, access codes, cancel, delete account, privacy policy and terms (drafts) deep in Settings. Accounts come from email and password together.
+- Both: new setup in short steps. Every step can be skipped; Today shows a progress bar with what's left and continues from there. Settings has Redo setup at the top, which keeps everything already filled in.
+- Both: setup asks for the bank balance and bills still to pay, and explains how the app works.
+- Both: projected salary is gone. Only money that has arrived counts. The salary calculators are gone from setup.
+- Both: vacation mode lets you choose the budget-free weekdays for each period (weekends, every day or any mix) and edit it later.
+- Goal screen no longer breaks without a goal.
+
 ## 1.59.3 (2026-12-28)
 - Catch-up and buffer bars: "Today" with a capital T, also in "Done at".
 

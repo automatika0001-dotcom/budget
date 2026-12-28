@@ -752,6 +752,16 @@ t('catch-up steps: one per day, ending at 0 on the done date; overspending today
   for (const p of [a, b]) { const z = p.steps[p.steps.length - 1]; assert.strictEqual(z.date, p.eta); near(z.missing, 0); near(p.steps[0].missing, p.missing); }
   assert.ok(b.steps.length > a.steps.length); near(b.steps[0].missing - a.steps[0].missing, 25);
 });
+t('vacation mode: chosen weekdays in a range have no budget; without a choice it is weekends', () => {
+  const led = (vac) => L.buildLedger({ settings: { payDay: 1, monthlySaving: 0, startDate: '2026-06-01', statsFrom: '2026-06-01', vacations: vac }, adjustments: [], reserves: [], incomes: [{ id: 's', date: '2026-06-01', amount: 300, source: 'X', note: 'Darba alga' }], expenses: [] }, '2026-06-01');
+  const free = (vac) => { const l = led(vac), o = []; for (let d = '2026-06-01'; d <= '2026-06-30'; d = L.addDays(d, 1)) if (l.isHoliday(d)) o.push(+d.slice(8)); return o; };
+  assert.deepStrictEqual(free([{ from: '2026-06-01', to: '2026-06-14' }]), [6, 7, 13, 14]); // as before
+  assert.deepStrictEqual(free([{ from: '2026-06-01', to: '2026-06-14', days: [1, 3] }]), [1, 3, 8, 10]);
+  assert.deepStrictEqual(free([{ from: '2026-06-10', to: '2026-06-08', days: [0, 1, 2, 3, 4, 5, 6] }]), [8, 9, 10]); // every day, dates swapped
+  near(L.todayStatus(led([{ from: '2026-06-02', to: '2026-06-16', days: [0, 1, 2, 3, 4, 5, 6] }]), '2026-06-01').dailyAllowance, 20); // 300 over the 15 days left with a budget
+  const all = L.todayStatus(led([{ from: '2026-06-01', to: '2026-06-30', days: [0, 1, 2, 3, 4, 5, 6] }]), '2026-06-01'); // a whole month off
+  assert.ok(all.holiday); near(all.remainingMonth, 300);
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

@@ -500,12 +500,12 @@
   const isWeekend = (d) => { const w = parse(d).getUTCDay(); return w === 0 || w === 6; };
 
   /**
-   * "Is this date a holiday?" A day is a holiday only when BOTH are true:
-   * it's a Saturday or Sunday, and it falls inside a vacation mode date range [{from, to}].
+   * "Is this date a holiday?" (a day without a budget): it falls inside a vacation mode range [{from, to, days}] and
+   * its weekday is one of that range's days (0 = Sunday ... 6 = Saturday). No days given: Saturdays and Sundays.
    */
   function makeHolidayCheck(vacations) {
-    const ranges = (vacations || []).filter((v) => v && v.from && v.to).map((v) => (v.from <= v.to ? [v.from, v.to] : [v.to, v.from]));
-    return (d) => isWeekend(d) && ranges.some(([a, b]) => d >= a && d <= b);
+    const ranges = (vacations || []).filter((v) => v && v.from && v.to).map((v) => ({ a: v.from <= v.to ? v.from : v.to, b: v.from <= v.to ? v.to : v.from, days: Array.isArray(v.days) ? v.days : [6, 0] }));
+    return (d) => ranges.some((r) => d >= r.a && d <= r.b && r.days.includes(parse(d).getUTCDay()));
   }
 
   /** Number of budget (non-holiday) days from a to b inclusive. */

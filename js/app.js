@@ -2,7 +2,11 @@
 (function () {
   'use strict';
   const L = window.BudgetLogic;
-  const STORE_KEY = 'budget.v1';
+  // One code for both apps. The public one (public/) sets public: true in its config: own storage and server,
+  // subscription, one-tap banks; no investments, own keys, owner mode or find my phone.
+  const CFG = window.BUDGET_CONFIG || {}, PUB = !!CFG.public;
+  const NS = PUB ? 'cbudget.pub.' : 'budget.';
+  const STORE_KEY = NS + 'v1';
   const DATA_VERSION = 1;
 
   // ---------------- state ----------------
@@ -10,7 +14,7 @@
     v: DATA_VERSION,
     settings: {
       payDay: 10, monthlySaving: 500, goal: 20000, startingSaved: 0, openingCarry: 0, startDate: null,
-      useExpected: true, expectedNet: 0, statsFrom: null, liveEnabled: true, vacations: [],
+      useExpected: false, statsFrom: null, liveEnabled: true, vacations: [],
       salary: { gross: 0, taxBook: true, dependents: 0, disability: 'none' }, currency: 'EUR',
       bank: { workerUrl: '', token: '', provider: 'eb', bankName: 'SEB', country: 'LV', sessionId: '', accounts: [], validUntil: '', lastSync: '', importIncome: true, ignore: '', pendingState: '', pendingMode: '', pendingSince: 0, lastError: '', plaidId: '', plaidSecret: '', ebAppId: '', ebKey: '' },
       backup: { pass: '', id: '', codeSaved: false, hasPassword: false },
@@ -96,9 +100,21 @@
         sv.savingLog = [{ date: '2026-11-26', from: 200, to: 300 }];
       sv.savingFix1 = true;
     }
+    out.settings.useExpected = false; // v1.60: no projected salary, only money that has arrived counts
+    if (PUB) publicOnly(out);
     out.v = DATA_VERSION;
     return out;
   }
+  // Public app: nothing from the private one may stay in a backup that is imported or restored here.
+  function publicOnly(st) {
+    const bk = st.settings.bank, map = (st.settings.industry || {}).map || {};
+    bk.token = ''; bk.workerUrl = ''; bk.plaidId = ''; bk.plaidSecret = ''; bk.ebAppId = ''; bk.ebKey = '';
+    delete st.settings.invest;
+    for (const k in map) if (map[k] === 'invest') delete map[k];
+    for (const e of st.expenses || []) if (e.industry === 'invest') delete e.industry;
+  }
+  if (PUB) { const I = window.Industry.INDUSTRIES, at = I.findIndex((x) => x.id === 'invest'); if (at >= 0) I.splice(at, 1); }
+
   // Salary or advance only when the bank text says so ("Izmaksu saraksts", "Avanss", "alga"...), or when it
   // comes from the payer of an earlier salary and is at least half of it. Never because it's simply large:
   // cash put in at an ATM, Stripe payouts and transfers from people stay "other".
@@ -106,9 +122,9 @@
     const k = L.incomeKind(i);
     if (k !== 'other') return k;
     const key = window.Industry ? window.Industry.brandKey(i.source) : String(i.source || '').toUpperCase();
-    const exp = L.num(settings.expectedNet);
-    const known = (incomes || []).some((x) => x !== i && L.textKind(x) === 'salary' && (window.Industry ? window.Industry.brandKey(x.source) : String(x.source || '').toUpperCase()) === key);
-    return i.bankId && known && exp > 0 && L.num(i.amount) >= exp * 0.5 ? 'salary' : 'other';
+    const keyOf = (x) => (window.Industry ? window.Industry.brandKey(x.source) : String(x.source || '').toUpperCase());
+    const paid = (incomes || []).filter((x) => x !== i && L.textKind(x) === 'salary' && keyOf(x) === key).map((x) => L.num(x.amount));
+    return i.bankId && paid.length && L.num(i.amount) >= Math.max(...paid) * 0.5 ? 'salary' : 'other';
   }
 
   function load() {
@@ -124,7 +140,7 @@
     if (!bkmeta.dirty) { bkmeta.dirty = true; saveMeta(); }
   }
   // Backup bookkeeping lives outside the budget data (so restoring a backup never overwrites it).
-  const META_KEY = 'budget.bkmeta';
+  const META_KEY = NS + 'bkmeta';
   let bkmeta = (() => { try { return JSON.parse(localStorage.getItem(META_KEY)) || {}; } catch (e) { return {}; } })();
   function saveMeta() { try { localStorage.setItem(META_KEY, JSON.stringify(bkmeta)); } catch (e) {} }
   const BB = window.BudgetBackup;
@@ -132,8 +148,8 @@
   // Every install gets its own automatic ID and secret on the shared server: no sign up, no passwords to type.
   if (!state.settings.account.uid) { state.settings.account = { uid: hex(16), secret: hex(32) }; localStorage.setItem(STORE_KEY, JSON.stringify(state)); }
   const DEFAULT_BRIDGE = (window.BUDGET_CONFIG && window.BUDGET_CONFIG.bridge) || '';
-  const bridgeUrl = () => state.settings.bank.workerUrl || DEFAULT_BRIDGE;
-  const isOwner = () => !!state.settings.bank.token;
+  const bridgeUrl = () => (!PUB && state.settings.bank.workerUrl) || DEFAULT_BRIDGE;
+  const isOwner = () => !PUB && !!state.settings.bank.token;
   function authHeaders(cfg) {
     const c = cfg || { token: state.settings.bank.token, uid: state.settings.account.uid, secret: state.settings.account.secret };
     return c.token ? { authorization: 'Bearer ' + c.token } : { authorization: 'Bearer ' + c.secret, 'x-user': c.uid };
@@ -160,7 +176,7 @@
   const money = (x) => fmtEUR.format(L.r2(x || 0) || 0);
   const isIOS = /iPad|iPhone|iPod/.test(navigator.userAgent) || (navigator.platform === 'MacIntel' && navigator.maxTouchPoints > 1);
   const isStandalone = () => navigator.standalone === true || (window.matchMedia && matchMedia('(display-mode: standalone)').matches);
-  const bankLabel = () => (state.settings.bank.provider === 'plaid' ? 'AFCU' : state.settings.bank.bankName || 'Bank');
+  const bankLabel = () => (!PUB && state.settings.bank.provider === 'plaid' ? 'AFCU' : state.settings.bank.bankName || 'Bank');
   const signed = (x) => (x > 0 ? '+' : '') + money(x);
   const pct = (x) => (x > 0 ? '+' : '') + (x * 100).toFixed(1) + '%';
   const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -258,7 +274,7 @@
   let dataSeq = 0, idleJob = 0;
   const drawn = {};
   const whenIdle = window.requestIdleCallback ? (f) => window.requestIdleCallback(f, { timeout: 1500 }) : (f) => setTimeout(f, 120);
-  function draw(tab) { if (drawn[tab] !== dataSeq) { drawn[tab] = dataSeq; VIEWS[tab][1](); } }
+  function draw(tab) { if (drawn[tab] !== dataSeq) { drawn[tab] = dataSeq; if (locked()) renderLocked(tab); else VIEWS[tab][1](); } }
   function render() {
     window.Industry.memo();
     recompute(); dataSeq++;
@@ -271,7 +287,7 @@
     draw(ui.tab);
     for (const t in VIEWS) $('#view-' + t).hidden = t !== ui.tab;
     $$('.tabbar button').forEach((b) => b.classList.toggle('active', b.dataset.tab === ui.tab));
-    if (ui.tab === 'stats') drawCharts();
+    if (ui.tab === 'stats' && !locked()) drawCharts();
     const job = ++idleJob;
     const next = () => { if (job !== idleJob) return; const t = Object.keys(VIEWS).find((x) => drawn[x] !== dataSeq); if (t) { draw(t); whenIdle(next); } };
     whenIdle(next);
@@ -1117,33 +1133,82 @@
         ${formulaHtml(ts)}</details>`;
   }
 
-  function weekendCount(x) {
-    let n = 0;
-    for (let d = x.from; d <= x.to; d = L.addDays(d, 1)) if (L.isWeekend(d)) n++;
+  // Vacation mode: ranges of dates, each with the weekdays that get no budget in it (weekends unless chosen).
+  const WEEK = [[1, 'Mon'], [2, 'Tue'], [3, 'Wed'], [4, 'Thu'], [5, 'Fri'], [6, 'Sat'], [0, 'Sun']];
+  const vacDays = (x) => (Array.isArray(x.days) ? x.days : [6, 0]);
+  function freeCount(x) {
+    const days = vacDays(x); let n = 0;
+    for (let d = x.from; d <= x.to; d = L.addDays(d, 1)) if (days.includes(L.parse(d).getUTCDay())) n++;
     return n;
   }
-
+  function vacLabel(x) {
+    const days = vacDays(x), on = WEEK.filter(([k]) => days.includes(k));
+    return on.length === 7 ? 'Every day' : on.length === 2 && days.includes(6) && days.includes(0) ? 'Weekends' : on.map(([, n]) => n).join(', ');
+  }
   function vacationHtml() {
     const v = (state.settings.vacations || []).slice().sort((a, b) => a.from.localeCompare(b.from));
-    const plus7 = L.addDays(today, 7);
+    const f = ui.vac || (ui.vac = { id: '', from: today, to: L.addDays(today, 7), days: [6, 0] });
     return `<details class="card" id="vacCard" ${ui.vacOpen ? 'open' : ''}>
         <summary><h2>Vacation mode${v.some((x) => x.to >= today) ? ' <span class="tag">on</span>' : ''}</h2><svg class="chev" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6"/></svg></summary>
-        <p class="small muted" style="margin-top:0">Saturdays and Sundays inside these dates get a 0 ${SYM} budget; their share goes to your other days. Anything you still spend then counts.</p>
+        <p class="small muted" style="margin-top:0">The days you pick get a 0 ${SYM} budget. Their share goes to your other days.</p>
         <div class="field-row">
-          <div class="field"><label>From</label><input id="vcFrom" type="date" value="${today}"></div>
-          <div class="field"><label>To</label><input id="vcTo" type="date" value="${plus7}"></div>
+          <div class="field"><label>From</label><input id="vcFrom" type="date" value="${f.from}"></div>
+          <div class="field"><label>To</label><input id="vcTo" type="date" value="${f.to}"></div>
         </div>
-        <button class="btn primary block" id="vcAdd">Add holiday</button>
-        ${v.length ? `<div class="list" style="margin-top:12px">${v.map((x) => `<div class="row"><span>${dShort(x.from)} to ${dShort(x.to)} <span class="muted small">(${weekendCount(x)} weekend day${weekendCount(x) === 1 ? '' : 's'})</span></span><button class="btn ghost small vc-del" data-id="${x.id}" style="padding:4px 10px">Remove</button></div>`).join('')}</div>` : ''}
+        <div class="field"><label>Budget-free days</label>
+          <div class="wk-row">${WEEK.map(([k, n]) => `<button type="button" class="wk ${f.days.includes(k) ? 'on' : ''}" data-wk="${k}">${n}</button>`).join('')}</div>
+          <div class="actions" style="margin:8px 0 0"><button type="button" class="btn ghost small-btn" data-wkset="6,0">Weekends</button><button type="button" class="btn ghost small-btn" data-wkset="1,2,3,4,5,6,0">Every day</button></div>
+        </div>
+        <div class="actions"><button class="btn primary" id="vcAdd">${f.id ? 'Save' : 'Add'}</button>${f.id ? '<button class="btn ghost" id="vcCancel">Cancel</button>' : ''}</div>
+        ${v.length ? `<div class="list" style="margin-top:12px">${v.map((x) => { const n = freeCount(x); return `<div class="row"><span>${dShort(x.from)}${x.to !== x.from ? ` to ${dShort(x.to)}` : ''}<span class="muted small" style="display:block">${vacLabel(x)} · ${n} free day${n === 1 ? '' : 's'}</span></span><span><button class="btn ghost small vc-edit" data-id="${x.id}" style="padding:4px 10px">Edit</button> <button class="btn ghost small vc-del" data-id="${x.id}" style="padding:4px 10px">Remove</button></span></div>`; }).join('')}</div>` : ''}
       </details>`;
+  }
+  function bindVacation(v) {
+    $('#vacCard', v).addEventListener('toggle', (e) => (ui.vacOpen = e.target.open));
+    const f = ui.vac;
+    const redraw = () => { const c = $('#vacCard'); ui.vacOpen = true; c.outerHTML = vacationHtml(); bindVacation($('#view-today')); };
+    const setDays = (days) => { f.days = days; $$('.wk', v).forEach((b) => b.classList.toggle('on', days.includes(+b.dataset.wk))); };
+    $('#vcFrom', v).onchange = (e) => { f.from = e.target.value; };
+    $('#vcTo', v).onchange = (e) => { f.to = e.target.value; };
+    $$('.wk', v).forEach((b) => (b.onclick = () => { const k = +b.dataset.wk; setDays(f.days.includes(k) ? f.days.filter((x) => x !== k) : f.days.concat(k)); }));
+    $$('[data-wkset]', v).forEach((b) => (b.onclick = () => setDays(b.dataset.wkset.split(',').map(Number))));
+    $('#vcAdd', v).onclick = () => {
+      let a = f.from, b = f.to;
+      if (!a || !b) return toast('Pick both dates');
+      if (a > b) [a, b] = [b, a];
+      if (!f.days.length) return toast('Pick at least one day');
+      const rec = { id: f.id || uid(), from: a, to: b, days: f.days.slice() };
+      if (!freeCount(rec)) return toast('None of those days are between these dates');
+      state.settings.vacations = (state.settings.vacations || []).filter((x) => x.id !== rec.id).concat([rec]);
+      ui.vac = null; ui.vacOpen = true; save(); render(); toast(f.id ? 'Saved' : 'Added');
+    };
+    const c = $('#vcCancel', v); if (c) c.onclick = () => { ui.vac = null; redraw(); };
+    $$('.vc-edit', v).forEach((b) => (b.onclick = () => {
+      const x = state.settings.vacations.find((y) => y.id === b.dataset.id); if (!x) return;
+      ui.vac = { id: x.id, from: x.from, to: x.to, days: vacDays(x).slice() }; redraw();
+    }));
+    $$('.vc-del', v).forEach((b) => (b.onclick = () => {
+      state.settings.vacations = state.settings.vacations.filter((x) => x.id !== b.dataset.id); ui.vac = null; ui.vacOpen = true; save(); render(); toast('Removed');
+    }));
+  }
+
+  // The bank account really has this much: the difference goes into what's left to spend. Returns the new left,
+  // or null when it already matched.
+  function setAccount(typed) {
+    const account = L.r2(typed), acct = L.accountBalance(ledger, state, today), ts = withCatchup(L.todayStatus(ledger, today));
+    const target = L.r2(ts.remainingMonth + account - acct.total), delta = L.rebalanceDelta(ledger, target);
+    if (Math.abs(delta) < 0.005) return null;
+    const pc = ledger.current;
+    state.adjustments.push({ id: uid(), date: today, amount: delta, target, account, bufNet: L.r2(L.num(pc.bufIn) - L.num(pc.bufDraw)) });
+    return target;
   }
 
   function renderToday() {
     const v = $('#view-today');
     if (needsSetup()) {
       v.innerHTML = `<div class="card hero"><div class="caption">Welcome</div><div class="big" style="font-size:40px">Let's set up your budget</div>
-        <p class="muted">Pay day, salary and savings goal. Takes 30 seconds.</p><button class="btn primary block" id="setupGo">Start</button></div>`;
-      $('#setupGo').onclick = openOnboarding;
+        <p class="muted">Takes about 2 minutes. You can skip steps and finish later.</p><button class="btn primary block" id="setupGo">Start</button></div>`;
+      $('#setupGo').onclick = () => openOnboarding();
       return;
     }
     const ts = withCatchup(L.todayStatus(ledger, today));
@@ -1163,13 +1228,13 @@
     const acct = L.accountBalance(ledger, state, today), nb = L.notBooked(state, today);
     const waitSum = L.r2(nb.waiting.reduce((a, e) => a + L.num(e.amount), 0));
     v.innerHTML = `
-      ${per.incomeExpected ? `<div class="banner">${per.advance > 0 ? `Advance ${money(per.advance)} received. Still expecting ${money(per.salaryToCome)} of salary.` : `Using expected salary ${money(per.salaryToCome)} until you log this month's salary.`}</div>` : ''}
       ${waitingPay() ? `<div class="banner">Pay due ${dShort(L.periodFor(per.pay, state.settings.payDay || 1).next)}, not in yet. Using what's left, then the buffer, then savings (paid back after pay).</div>` : ''}
-      ${per.income === 0 ? `<div class="banner bad">No income for this period yet. Tap + to add it.</div>` : ''}
+      ${setupCardHtml()}
+      ${per.income === 0 && !setupLeft().length && !(state.settings.setup && rebals.length) ? `<div class="banner bad">No income for this period yet. Tap + to add it.</div>` : ''}
       ${incomeSortBanner()}
       ${nb.missing.map((e) => `<div class="banner"><b>${esc(e.place || 'Payment')}, ${money(e.amount)}</b> (${dShort(e.date)}) was never booked by the bank. Was it cancelled?<div class="actions" style="margin-top:8px"><button class="btn small-btn nb-drop" data-id="${e.id}">Yes, remove</button><button class="btn ghost small-btn nb-keep" data-id="${e.id}">No, it was paid</button></div></div>`).join('')}
-      ${isIOS && !isStandalone() && !localStorage.getItem('budget.hideInstall') ? `<div class="banner" id="installTip"><b>Install on iPhone:</b> tap the Share button in Safari, then <b>Add to Home Screen</b>, and open CBudget from your home screen. Enter your data only there: the Safari tab and the home screen app keep separate data. <a href="#" id="hideTip">Hide</a></div>` : ''}
-      ${!isOwner() && state.settings.startDate && !state.settings.backup.hasPassword ? `<div class="banner" id="pwTip"><b>Set a password</b> so you can get your budget back if you delete the app or change phone. <a href="#" id="pwSet">Set it</a></div>` : ''}
+      ${isIOS && !isStandalone() && !localStorage.getItem(NS + 'hideInstall') ? `<div class="banner" id="installTip"><b>Install on iPhone:</b> tap the Share button in Safari, then <b>Add to Home Screen</b>, and open CBudget from your home screen. Enter your data only there: the Safari tab and the home screen app keep separate data. <a href="#" id="hideTip">Hide</a></div>` : ''}
+      ${!isOwner() && state.settings.startDate && !state.settings.backup.hasPassword && !setupLeft().length ? `<div class="banner" id="pwTip"><b>Set a password</b> so you can get your budget back if you delete the app or change phone. <a href="#" id="pwSet">Set it</a></div>` : ''}
             ${consentDays !== null && consentDays <= 7 ? `<div class="banner bad">${esc(bankLabel())} connection expires in ${Math.max(0, consentDays)} days. Reconnect in Settings.</div>` : ''}
       ${heroHtml(ts, over)}
 
@@ -1215,18 +1280,9 @@
     const ivf = $('#invFold', v); if (ivf) ivf.addEventListener('toggle', () => { ui.invOpen = ivf.open; });
     const ps = $('#pwSet'); if (ps) ps.onclick = (ev) => { ev.preventDefault(); openPasswordSheet(); };
     bindIncomeSortBanner(v);
-    const ht = $('#hideTip'); if (ht) ht.onclick = (ev) => { ev.preventDefault(); try { localStorage.setItem('budget.hideInstall', '1'); } catch (e) {} $('#installTip').remove(); };
-    $('#vacCard').addEventListener('toggle', (e) => (ui.vacOpen = e.target.open));
-    $('#vcAdd').onclick = () => {
-      let a = $('#vcFrom').value, b = $('#vcTo').value;
-      if (!a || !b) return toast('Pick both dates');
-      if (a > b) [a, b] = [b, a];
-      state.settings.vacations = (state.settings.vacations || []).concat([{ id: uid(), from: a, to: b }]);
-      ui.vacOpen = true; save(); render(); toast(`Holiday ${dShort(a)} to ${dShort(b)} added`);
-    };
-    $$('.vc-del', v).forEach((b) => (b.onclick = () => {
-      state.settings.vacations = state.settings.vacations.filter((x) => x.id !== b.dataset.id); ui.vacOpen = true; save(); render(); toast('Holiday removed');
-    }));
+    const ht = $('#hideTip'); if (ht) ht.onclick = (ev) => { ev.preventDefault(); try { localStorage.setItem(NS + 'hideInstall', '1'); } catch (e) {} $('#installTip').remove(); };
+    bindVacation(v);
+    bindSetupCard(v);
     // typed account balance -> what's left to spend: the difference to what should be there goes on it
     const leftFor = (typed) => L.r2(ts.remainingMonth + typed - acct.total);
     $('#rbAmt').oninput = (e) => {
@@ -1236,12 +1292,9 @@
     $('#rbSet').onclick = () => {
       const raw = $('#rbAmt').value.trim();
       if (raw === '') return toast('Enter what your account has');
-      const account = L.r2(L.num(raw)), target = leftFor(account);
-      const delta = L.rebalanceDelta(ledger, target);
-      if (Math.abs(delta) < 0.005) return toast('Already matches');
-      const pc = ledger.current;
-      state.adjustments.push({ id: uid(), date: today, amount: delta, target: L.r2(target), account, bufNet: L.r2(L.num(pc.bufIn) - L.num(pc.bufDraw)) });
-      save(); render(); toast('Left to spend is now ' + money(target));
+      const target = setAccount(L.num(raw));
+      if (target === null) return toast('Already matches');
+      setupDone('balance'); save(); render(); toast('Left to spend is now ' + money(target));
     };
     $$('.nb-drop', v).forEach((b) => (b.onclick = () => {
       const e = state.expenses.find((x) => x.id === b.dataset.id); if (!e) return;
@@ -1754,10 +1807,10 @@
     const acc = L.savingsAccounts(state, today);
     const g = L.projectGoal(ledger, s, acc);
     const hist = ledger.periods.slice().reverse();
-    const reachTxt = g.reached ? 'Goal reached!' : g.never ? 'Set a monthly saving' : dLong(g.date);
+    const reachTxt = g.none ? 'No goal yet' : g.reached ? 'Goal reached!' : g.never ? 'Set a monthly saving' : dLong(g.date);
     v.innerHTML = `
       <div class="card hero">
-        <div class="caption">You'll reach ${money(g.goal)} on</div>
+        <div class="caption">${g.none ? 'Set one below' : `You'll reach ${money(g.goal)} on`}</div>
         <div class="goal-big">${reachTxt}</div>
         ${g.months ? `<div class="muted small" style="margin-bottom:12px">${g.months} more pay day${g.months === 1 ? '' : 's'} at ${money(s.monthlySaving)} per month</div>` : ''}
         <div class="bar" style="height:14px"><i style="width:${(g.pct * 100).toFixed(1)}%"></i></div>
@@ -1785,15 +1838,20 @@
     const sad = $('#saAdd', v); if (sad) sad.onclick = () => openSavAcc(null);
     // A new monthly saving always counts from today: the days already behind you keep the limit they had.
     $('#gMonthly').onchange = (e) => {
-      const from = L.num(s.monthlySaving), to = L.num(e.target.value);
-      if (from === to) return;
-      // (always logged, whatever the day: months already over keep the saving they had)
-      const old = (s.savingLog || []).filter((x) => x.date >= L.addDays(today, -400));
-      const same = old.find((x) => x.date === today); // changed twice today: one change
-      s.savingLog = old.filter((x) => x.date !== today);
-      s.savingLog.push({ date: today, from: same ? L.num(same.from) : from, to });
-      s.monthlySaving = to; save(); render(); toast('New saving counts from today');
+      if (setMonthlySaving(L.num(e.target.value))) { save(); render(); toast('New saving counts from today'); }
     };
+  }
+
+  // (always logged, whatever the day: months already over keep the saving they had)
+  function setMonthlySaving(to) {
+    const s = state.settings, from = L.num(s.monthlySaving);
+    if (from === to) return false;
+    const old = (s.savingLog || []).filter((x) => x.date >= L.addDays(today, -400));
+    const same = old.find((x) => x.date === today); // changed twice today: one change
+    s.savingLog = old.filter((x) => x.date !== today);
+    s.savingLog.push({ date: today, from: same ? L.num(same.from) : from, to });
+    s.monthlySaving = to;
+    return true;
   }
 
   // ---- savings accounts with a yield (up to 5) ----
@@ -1896,7 +1954,7 @@
     $('#sheet').hidden = false; $('#sheetBackdrop').hidden = false;
     if (onMount) onMount($('#sheetBody'));
   }
-  function closeSheet() { $('#sheet').hidden = true; $('#sheetBackdrop').hidden = true; $('#sheetBody').innerHTML = ''; }
+  function closeSheet() { $('#sheet').hidden = true; $('#sheetBackdrop').hidden = true; $('#sheetBody').innerHTML = ''; if (wz && wz.open) { wz.open = false; render(); } }
 
   function recentPlaces() {
     const counts = {};
@@ -2013,20 +2071,64 @@
     });
   }
 
-  // ---------------- first-run setup, one step at a time ----------------
-  const WZ_KEY = 'budget.wizard';
+  // ---------------- setup, one step at a time ----------------
+  // Any step can be skipped. What's not done yet shows as a progress bar on Today (settings.setup) and can be
+  // finished from there; Settings > Redo setup goes through all of it again with what you have filled in.
   let wz = null;
   const PLAID = { signup: 'https://dashboard.plaid.com/signup', api: 'https://dashboard.plaid.com/developers/api', keys: 'https://dashboard.plaid.com/developers/keys' };
-  const wzSteps = () => (wz.country === 'US'
-    ? ['country', 'password', 'plaidSignup', 'plaidRedirect', 'plaidKeys', 'connect', 'salaryUS', 'savings']
-    : wz.country === 'LV' ? ['country', 'password', 'ebSignup', 'ebRegister', 'ebLink', 'ebKeys', 'connect', 'salaryLV', 'savings'] : ['country', 'x', 'x', 'x']);
-  function wzSave() { try { localStorage.setItem(WZ_KEY, JSON.stringify({ step: wz.step, country: wz.country })); } catch (e) {} }
-  function openOnboarding() {
-    let saved = null; try { saved = JSON.parse(localStorage.getItem(WZ_KEY)); } catch (e) {}
-    wz = { step: 0, country: state.settings.country || '', ...(saved || {}), open: true };
+  const SETUP = { country: 'Country', plan: 'Plan', password: 'Password', bank: 'Bank', payday: 'Pay day', savings: 'Savings', balance: 'Account balance', bills: 'Bills', live: 'Card payments', tour: 'How it works' };
+  const COUNTRIES = [['LV', 'Latvia', 'Euro'], ['LT', 'Lithuania', 'Euro'], ['EE', 'Estonia', 'Euro'], ['US', 'United States', 'Dollar']];
+  const setupItems = () => ['country', PUB && 'plan', !isOwner() && 'password', 'bank', 'payday', 'savings', 'balance', 'bills', liveAvailable() && 'live', 'tour'].filter(Boolean);
+  // private app: getting your own bank keys takes a few screens, all part of "Bank"
+  const wzSteps = () => setupItems().flatMap((x) => (x !== 'bank' || PUB || isOwner() || state.settings.bank.sessionId ? [x]
+    : state.settings.country === 'US' ? ['plaidSignup', 'plaidRedirect', 'plaidKeys', 'bank'] : ['ebSignup', 'ebRegister', 'ebLink', 'ebKeys', 'bank']));
+  const wzItem = (id) => (/^(eb|plaid)/.test(id) ? 'bank' : id);
+  function setupIsDone(x) {
+    const s = state.settings;
+    if (x === 'plan') return subOk();
+    if (x === 'password' && s.backup.hasPassword) return true;
+    if (x === 'bank' && s.bank.sessionId) return true;
+    if (x === 'live' && liveAccess()) return true;
+    return !!(s.setup && s.setup.done[x]);
+  }
+  /** Steps not done yet. Empty for budgets from before this setup existed. */
+  const setupLeft = () => (state.settings.setup ? setupItems().filter((x) => !setupIsDone(x)) : []);
+  function setupDone(x) { const su = state.settings.setup; if (su) su.done[x] = true; }
+  function setupCardHtml() {
+    const left = setupLeft(), all = setupItems().length;
+    if (!left.length || state.settings.setup.hide) return '';
+    return `<div class="card" id="setupCard"><div class="card-head" style="margin-bottom:8px"><h2>Setup</h2><span class="small muted">${all - left.length} of ${all} done</span></div>
+      <div class="wz-bar"><i style="width:${Math.round(((all - left.length) / all) * 100)}%"></i></div>
+      <div class="small muted" style="margin:8px 0 10px">Left: ${left.map((x) => SETUP[x]).join(', ')}</div>
+      <div class="actions" style="margin:0"><button class="btn primary" id="suGo">Continue</button><button class="btn ghost" id="suHide">Hide</button></div></div>`;
+  }
+  function bindSetupCard(v) {
+    const g = $('#suGo', v); if (g) g.onclick = () => openOnboarding();
+    const h = $('#suHide', v); if (h) h.onclick = () => { state.settings.setup.hide = true; save(); render(); toast('Finish it any time in Settings', 4000); };
+  }
+  /** redo: every step again. Otherwise only the ones not done yet, starting with the first. */
+  function openOnboarding(redo) {
+    const s = state.settings;
+    if (!s.setup) { s.setup = { done: {} }; if (!needsSetup()) setupItems().forEach(setupDone); save(); }
+    const left = setupLeft();
+    wz = { open: true, all: !!redo || !left.length, id: '' };
+    wz.id = wz.all ? wzSteps()[0] : wzSteps().find((x) => wzItem(x) === left[0]);
+    if (s.bank.provider !== 'plaid' && s.bank.ebAppId && s.bank.ebKey && wzItem(wz.id) === 'bank') wz.id = 'bank';
     wzRender();
   }
-  function wzGo(delta) { wz.step = Math.max(0, Math.min(wzSteps().length - 1, wz.step + delta)); wzSave(); wzRender(); }
+  function wzTo(id) { if (id) { wz.id = id; wzRender(); $('#sheet').scrollTop = 0; } else wzFinish(); }
+  function wzNext(skipItem) {
+    const st = wzSteps(), i = st.indexOf(wz.id), it = wzItem(wz.id);
+    wzTo(st.slice(i + 1).find((x) => !(skipItem && wzItem(x) === it) && (wz.all || wzItem(x) === it || !setupIsDone(wzItem(x)))));
+  }
+  function wzBack() { const st = wzSteps(), i = st.indexOf(wz.id); if (i > 0) wzTo(st[i - 1]); }
+  function wzDone(x) { setupDone(x); save(); wzNext(); }
+  function wzFinish() {
+    wz.open = false; closeSheet(); render();
+    toast(setupLeft().length ? 'Saved. Continue any time from Today.' : 'All set', 4000);
+    setTimeout(() => runBackup(false), 500);
+    autoSync();
+  }
   const copyBtn = (id, value) => `<div class="copyrow"><input id="${id}" value="${esc(value)}" readonly><button class="btn" type="button" data-copy="${id}">Copy</button></div>`;
   const linkBtn = (href, label, primary) => `<a class="btn ${primary ? 'primary' : ''} block" href="${esc(href)}" target="_blank" rel="noopener" data-ext>${label} ↗</a>`;
   const pasteField = (id, label, value) => `<div class="field"><label>${label}</label><div class="copyrow"><input id="${id}" value="${esc(value)}" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"><button class="btn" type="button" data-paste="${id}">Paste</button></div></div>`;
@@ -2045,31 +2147,35 @@
   }
 
   function wzRender() {
-    const s = state.settings, bk = s.bank;
-    const steps = wzSteps(), id = steps[wz.step], total = steps.length;
-    const last = wz.step === total - 1;
-    const top = `<div class="wz-top"><span class="small muted">Step ${wz.step + 1}${wz.country ? ` of ${total}` : ''}</span><div class="wz-bar"><i style="width:${Math.round(((wz.step + 1) / total) * 100)}%"></i></div></div>`;
-    let body = '', nextLabel = last ? 'Start budgeting' : 'Next', canSkip = '';
+    const s = state.settings, bk = s.bank, id = wz.id, items = setupItems(), item = wzItem(id);
+    recompute();
+    const at = items.indexOf(item) + 1;
+    const top = `<div class="wz-top"><span class="small muted">${SETUP[item]} · ${at} of ${items.length}</span><div class="wz-bar"><i style="width:${Math.round((at / items.length) * 100)}%"></i></div></div>`;
+    let body = '', nextLabel = 'Next', canSkip = 'Skip for now';
     if (id === 'country') {
+      const cs = PUB ? COUNTRIES : COUNTRIES.filter(([c]) => c === 'LV' || c === 'US');
       body = `<h3>Where do you live?</h3>
-        <p class="small muted">This sets your currency and how your take-home pay is calculated.</p>
-        <button class="choice ${wz.country === 'LV' ? 'on' : ''}" data-c="LV"><b>Latvia</b><span>Euro · Latvian salary taxes · SEB bank sync</span></button>
-        <button class="choice ${wz.country === 'US' ? 'on' : ''}" data-c="US"><b>United States</b><span>Dollar · federal and state taxes · America First CU bank sync</span></button>
-        <div class="actions" style="margin-top:14px"><button class="btn ghost block" id="oRestore">I already used CBudget: restore my backup</button></div>`;
-      nextLabel = '';
+        <p class="small muted">Sets your currency and banks.</p>
+        ${cs.map(([c, n, cur]) => `<button class="choice ${s.country === c ? 'on' : ''}" data-c="${c}"><b>${n}</b><span>${cur}${PUB ? '' : c === 'US' ? ' · America First CU bank sync' : ' · SEB bank sync'}</span></button>`).join('')}
+        ${needsSetup() ? '<div class="actions" style="margin-top:14px"><button class="btn ghost block" id="oRestore">I already used CBudget: restore my backup</button></div>' : ''}`;
+      nextLabel = s.country && !needsSetup() ? 'Next' : ''; canSkip = '';
+    } else if (id === 'plan') {
+      body = planHtml(); nextLabel = subOk() ? 'Next' : ''; if (subOk()) canSkip = '';
     } else if (id === 'password') {
       body = s.backup.hasPassword
         ? `<h3>Password</h3><div class="banner">Password set ✓ Your budget is backed up automatically.</div>`
         : `<h3>Create a password</h3>
-        <p class="small muted">Your budget is backed up automatically and encrypted with this password. You only need it if you delete the app or get a new phone.</p>
+        <p class="small muted">Your budget is backed up and encrypted with it. You need it only on a new phone.</p>
+        ${emailField('wzMail')}
         <div class="field"><label>Password (8+ characters)</label><input id="wzPw" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"></div>
-        <p class="small muted">Use something unique and write it down. Nobody can reset it: if it's forgotten, the backup can't be opened.</p>`;
+        <p class="small muted">Write it down. Nobody can reset it.</p>`;
+      if (s.backup.hasPassword) canSkip = '';
     } else if (id === 'ebSignup') {
       body = `<h3>Create a free Enable Banking account</h3>
         <p class="small muted">Enable Banking is the licensed service that lets CBudget read your SEB transactions. Personal use is free.</p>
         ${linkBtn(EB_LINKS.signup, 'Open Enable Banking', true)}
         <p class="small muted" style="margin-top:12px">Sign up with your email, then come back here and tap Next.</p>`;
-      canSkip = 'Skip bank connection';
+      canSkip = 'Skip for now';
     } else if (id === 'ebRegister') {
       body = `<h3>Register CBudget there</h3>
         <p class="small muted">Open <b>API applications</b> and tap <b>Register new application</b>. Fill in:</p>
@@ -2078,192 +2184,185 @@
         <div class="field"><label>Application name</label>${copyBtn('ebName', 'CBudget')}</div>
         <div class="field"><label>Allowed redirect URL</label>${copyBtn('ebRedir', EB_REDIRECT())}</div>
         <div class="field"><label>Description</label>${copyBtn('ebDesc', 'Personal budget, own accounts only')}</div>
-        <p class="small muted">For the key choose <b>Generate in the browser</b>, then <b>Register</b>. A <b>.pem</b> file downloads: keep it, you need it in step 6.</p>`;
-      canSkip = 'Skip bank connection';
+        <p class="small muted">For the key choose <b>Generate in the browser</b>, then <b>Register</b>. A <b>.pem</b> file downloads: keep it, you need it in the last bank step.</p>`;
+      canSkip = 'Skip for now';
     } else if (id === 'ebLink') {
       body = `<h3>Link your SEB account</h3>
         <p class="small muted">On your new CBudget application card in Enable Banking tap <b>Link accounts</b>, choose <b>Latvia</b>, <b>SEB</b>, <b>Personal</b>, and approve with <b>Smart-ID</b>.</p>
         ${linkBtn(EB_LINKS.apps, 'Open API applications', true)}
         <p class="small muted" style="margin-top:12px">The card then shows <b>Restricted</b> and <b>Active</b>. That's the free personal mode. Then come back and tap Next.</p>`;
-      canSkip = 'Skip bank connection';
+      canSkip = 'Skip for now';
     } else if (id === 'ebKeys') {
       body = `<h3>Add your two keys</h3>
-        <p class="small muted">Copy the <b>Application ID</b> from your application card, and add the <b>.pem</b> file that downloaded in step 4.</p>
+        <p class="small muted">Copy the <b>Application ID</b> from your application card, and add the <b>.pem</b> file that downloaded when you registered.</p>
         ${linkBtn(EB_LINKS.apps, 'Open API applications', false)}
         <div style="margin-top:12px">${ebKeyFields()}</div>`;
-      canSkip = 'Skip bank connection';
+      canSkip = 'Skip for now';
     } else if (id === 'plaidSignup') {
       body = `<h3>Create a free Plaid account</h3>
         <p class="small muted">Plaid is the service that lets CBudget read your America First Credit Union transactions. It's free for personal use (up to 10 bank logins).</p>
         ${linkBtn(PLAID.signup, 'Open Plaid sign up', true)}
         <p class="small muted" style="margin-top:12px">Sign up with your email. If Plaid asks what you're building, choose a personal budgeting app for your own accounts. Then come back here and tap Next.</p>`;
-      canSkip = 'Skip bank connection';
+      canSkip = 'Skip for now';
     } else if (id === 'plaidRedirect') {
       body = `<h3>Allow CBudget in Plaid</h3>
         <p class="small muted">1. Copy this address:</p>${copyBtn('wzRedir', PLAID_REDIRECT())}
         <p class="small muted" style="margin-top:12px">2. Open Plaid's API page, find <b>Allowed redirect URIs</b>, paste it, and tap <b>Save</b>.</p>
         ${linkBtn(PLAID.api, 'Open Plaid API page', true)}`;
-      canSkip = 'Skip bank connection';
+      canSkip = 'Skip for now';
     } else if (id === 'plaidKeys') {
       body = `<h3>Copy your two Plaid keys</h3>
         <p class="small muted">Open Plaid's Keys page. Copy <b>client_id</b> and the <b>Production</b> secret, and paste each one below.</p>
         ${linkBtn(PLAID.keys, 'Open Plaid Keys page', true)}
         <div style="margin-top:12px">${pasteField('wzPid', 'client_id', bk.plaidId)}${pasteField('wzPsec', 'Production secret', bk.plaidSecret)}</div>`;
-      canSkip = 'Skip bank connection';
-    } else if (id === 'connect') {
-      const done = !!bk.sessionId;
-      const bn = wz.country === 'LV' ? 'SEB' : 'America First CU';
-      body = `<h3>Connect ${bn}</h3>
-        ${done ? `<div class="banner">Connected ✓ ${bk.accounts.length} account${bk.accounts.length === 1 ? '' : 's'}. Your spending will fill in by itself.</div>`
-          : wz.linkUrl ? `<p class="small muted">Tap the button, log in to ${bn}, then come back here. This page notices the connection by itself.</p>${linkBtn(wz.linkUrl, 'Open bank login', true)}<div class="actions" style="margin-top:10px"><button class="btn ghost block" id="wzCheck">I finished, check now</button></div>`
-          : `<p class="small muted">Log in to your bank once. CBudget only gets read access to your transactions.</p><button class="btn primary block" id="wzConnect">Connect ${bn}</button>`}`;
-      if (!done) canSkip = 'Skip for now';
-    } else if (id === 'salaryUS') {
-      body = `<h3>Your salary</h3><p class="small muted">Your take-home pay sets your monthly budget.</p>${usSalaryHtml()}
-        <div class="field"><label>Pay day (day of month the money arrives)</label><input id="wzPay" inputmode="numeric" value="${s.payDay}"></div>`;
-    } else if (id === 'salaryLV') {
-      body = `<h3>Your salary</h3><p class="small muted">Your take-home (neto) pay sets your monthly budget.</p>
-        <div class="field"><label>Gross monthly salary (bruto), €</label><input id="wzGross" inputmode="decimal" value="${s.salary.gross || ''}"></div>
-        <div class="toggle"><span>Tax book submitted (algas nodokļa grāmatiņa)</span><input type="checkbox" id="wzBook" ${s.salary.taxBook ? 'checked' : ''}></div>
-        <div class="field"><label>Dependents</label><input id="wzDeps" inputmode="numeric" value="${s.salary.dependents || 0}"></div>
-        <div class="netbox" id="wzNet"></div>
-        <div class="field"><label>Pay day (day of month salary arrives)</label><input id="wzPay" inputmode="numeric" value="${s.payDay}"></div>`;
+      canSkip = 'Skip for now';
+    } else if (id === 'bank') {
+      const done = !!bk.sessionId, bn = PUB ? bk.bankName : bk.provider === 'plaid' ? 'America First CU' : 'SEB';
+      body = done ? `<h3>Your bank</h3><div class="banner">${esc(bn)} connected ✓ ${bk.accounts.length} account${bk.accounts.length === 1 ? '' : 's'}. Payments fill in by themselves.</div>`
+        : wz.linkUrl ? `<h3>Log in to ${esc(bn)}</h3><p class="small muted">Log in at your bank, then come back here. The app notices it by itself.</p>${linkBtn(wz.linkUrl, 'Open bank login', true)}<div class="actions" style="margin-top:10px"><button class="btn ghost block" id="wzCheck">I finished, check now</button></div>`
+        : PUB ? bankPickHtml()
+        : `<h3>Connect ${bn}</h3><p class="small muted">Log in once. CBudget can only read your payments.</p><button class="btn primary block" id="wzConnect">Connect ${bn}</button>`;
+      if (done) canSkip = ''; else nextLabel = '';
+    } else if (id === 'payday') {
+      body = `<h3>When do you get paid?</h3><p class="small muted">Your budget month starts on this day, or earlier if an advance arrives.</p>
+        <div class="field"><label>Day of the month</label><input id="wzPay" class="amount-input num" inputmode="numeric" value="${s.payDay}"></div>`;
     } else if (id === 'savings') {
-      body = `<h3>Savings</h3><p class="small muted">What you put aside each month is taken out before your daily budget.</p>
-        <div class="field"><label>Save per month, ${SYM}</label><input id="wzSave" inputmode="decimal" value="${s.monthlySaving}"></div>
-        <div class="field"><label>Savings goal, ${SYM}</label><input id="wzGoal" inputmode="decimal" value="${s.goal}"></div>
-        <div class="field"><label>Already saved, ${SYM}</label><input id="wzStart" inputmode="decimal" value="${s.startingSaved || 0}"></div>
-        <div class="field"><label>Minimum daily budget, ${SYM}</label><input id="wzMin" inputmode="decimal" value="${L.num(s.minDaily) > 0 ? s.minDaily : ''}"><div class="hint">If you overspend, every day gets this much until it's caught up. You can change it in Settings.</div></div>`;
+      body = `<h3>Savings</h3><p class="small muted">Taken out before your daily budget. Leave empty if you don't save.</p>
+        <div class="field"><label>Save each month, ${SYM}</label><input id="wzSave" inputmode="decimal" value="${s.monthlySaving || ''}" placeholder="0"></div>
+        <div class="field"><label>Goal, ${SYM}</label><input id="wzGoal" inputmode="decimal" value="${s.goal || ''}" placeholder="0"></div>
+        <div class="field"><label>Savings already in your bank account, ${SYM}</label><input id="wzStart" inputmode="decimal" value="${s.startingSaved || ''}" placeholder="0"></div>`;
+    } else if (id === 'balance') {
+      const a = L.accountBalance(ledger, state, today);
+      body = `<h3>What's in your bank account now?</h3><p class="small muted">Your budget starts from this. Savings and reserved money are kept apart.</p>
+        <div class="field"><input id="wzBal" class="amount-input num" inputmode="decimal" placeholder="${a ? a.total.toFixed(2).replace('.', ',') : '0,00'}"></div>
+        <div id="wzBalOut"></div>`;
+    } else if (id === 'bills') {
+      const act = (state.reserves || []).filter((r) => resStatus(r) === 'active');
+      body = `<h3>Bills still to pay this month</h3><p class="small muted">Their money is set aside, so your daily budget is really yours.</p>
+        ${act.length ? `<div class="list" style="margin-bottom:12px">${act.map((r) => `<div class="row"><span class="label">${esc(r.name)}</span><span class="num">${money(r.amount)}</span></div>`).join('')}</div>` : ''}
+        ${[act.length ? '' : 'Rent', act.length ? '' : 'Utilities', ''].map((n, i) => `<div class="field-row"><div class="field"><label>For</label><input class="wzBn" value="${n}" placeholder="Phone, loan…"></div><div class="field"><label>Amount, ${SYM}</label><input class="wzBa num" inputmode="decimal" placeholder="0"></div></div>`).slice(act.length ? 2 : 0).join('')}`;
+    } else if (id === 'live') {
+      const on = liveAccess();
+      body = `<h3>Log card payments instantly</h3><p class="small muted">CBudget reads Google Wallet notifications and adds the payment right away. Nothing else is read.</p>
+        ${on ? '<div class="banner">On ✓</div>' : `<button class="btn primary block" id="wzLive">Turn on</button><p class="small muted" style="margin-top:10px">Switch greyed out? Open <a href="#" id="wzInfo">App info</a>, tap ⋮, then Allow restricted settings.</p>`}`;
+      if (on) canSkip = ''; else nextLabel = '';
+    } else if (id === 'tour') {
+      const t = (a, b) => `<div class="row" style="display:block"><b>${a}</b><div class="small muted">${b}</div></div>`;
+      body = `<h3>How it works</h3><div class="list">
+        ${t('Today', 'The big number is what you can spend today.')}
+        ${t('P.R.S.I.', 'Money for daily spending this month, after rent, bills and savings.')}
+        ${t('Spent too much?', 'The next days get a bit less until you are back on track.')}
+        ${t('Buffer', 'Spend less now and keep a cushion for bad days. Turn it on in Today.')}
+        ${t('Vacation mode', 'Pick days without a budget. It is at the bottom of Today.')}
+        ${t('Plus button', 'Add a payment or income by hand.')}
+        ${t('Stats and Goal', 'Where the money went, and how your savings grow.')}</div>`;
+      nextLabel = 'Start budgeting'; canSkip = '';
     }
-    const nav = `<div class="wz-nav">${wz.step > 0 ? '<button class="btn ghost" id="wzBack">Back</button>' : '<span></span>'}${nextLabel ? `<button class="btn primary" id="wzNext">${nextLabel}</button>` : ''}</div>
+    const first = wzSteps()[0] === id;
+    const nav = `${first && !nextLabel ? '' : `<div class="wz-nav">${first ? '<span></span>' : '<button class="btn ghost" id="wzBack">Back</button>'}${nextLabel ? `<button class="btn primary" id="wzNext">${nextLabel}</button>` : ''}</div>`}
       ${canSkip ? `<button class="linkbtn" id="wzSkip">${canSkip}</button>` : ''}`;
     openSheet(top + body + nav, (b) => {
       bindCopyPaste(b);
-      const back = $('#wzBack', b); if (back) back.onclick = () => wzGo(-1);
-      const skip = $('#wzSkip', b); if (skip) skip.onclick = () => { wz.step = wzSteps().indexOf(wz.country === 'LV' ? 'salaryLV' : 'salaryUS'); wzSave(); wzRender(); };
+      const back = $('#wzBack', b); if (back) back.onclick = wzBack;
+      const skip = $('#wzSkip', b); if (skip) skip.onclick = () => wzNext(true);
       const next = $('#wzNext', b);
+      if (next) next.onclick = () => (item === id ? wzDone(id) : wzNext());
       if (id === 'country') {
         $$('.choice', b).forEach((x) => (x.onclick = () => {
-          wz.country = x.dataset.c; s.country = wz.country; s.currency = wz.country === 'US' ? 'USD' : 'EUR';
-          if (wz.country === 'US') { bk.provider = 'plaid'; bk.bankName = 'America First CU'; bk.country = 'US'; }
-          else { bk.provider = 'eb'; bk.bankName = 'SEB'; bk.country = 'LV'; }
-          setCurrency(); save(); wzGo(1);
+          const c = x.dataset.c, us = c === 'US';
+          if (c !== s.country && !needsSetup() && s.country) { // moved: other currency and banks
+            if (bk.sessionId && !confirm('Changing the country disconnects your bank. Continue?')) return;
+            Object.assign(bk, { sessionId: '', accounts: [], validUntil: '', lastSync: '', pendingState: '' });
+          }
+          if (c !== s.country && !bk.sessionId) {
+            bk.provider = us ? 'plaid' : 'eb'; bk.country = c;
+            bk.bankName = PUB ? '' : us ? 'America First CU' : 'SEB';
+          }
+          if (c !== s.country) s.currency = us ? 'USD' : 'EUR';
+          s.country = c; setCurrency();
+          if (needsSetup()) { // a new budget starts today, with nothing assumed
+            s.monthlySaving = 0; s.goal = 0; s.startDate = today; s.statsFrom = today;
+            s.backup.id = s.backup.id || uid() + uid();
+          }
+          save(); render(); wzDone('country');
         }));
-        $('#oRestore', b).onclick = () => { wz.open = false; openRestore(); };
+        const or = $('#oRestore', b); if (or) or.onclick = () => { wz.open = false; openRestore(); };
       }
+      if (id === 'plan') bindPlan(b, () => wzRender());
       if (id === 'password') {
         next.onclick = async () => {
-          if (s.backup.hasPassword) return wzGo(1);
+          if (s.backup.hasPassword) return wzDone(id);
           next.disabled = true; next.textContent = 'Setting up…';
-          try { await setPassword($('#wzPw', b).value); wzGo(1); }
-          catch (e) { toast(e.message, 5000); next.disabled = false; next.textContent = 'Next'; }
+          try { await setPassword($('#wzPw', b).value, PUB ? $('#wzMail', b).value : ''); wzDone(id); }
+          catch (e) { toast(netMsg(e), 5000); next.disabled = false; next.textContent = 'Next'; }
         };
-        return;
       }
       if (id === 'ebKeys') {
         const read = bindEbKeys(b);
-        next.onclick = () => { read(); if (!bk.ebAppId || !/-----BEGIN PRIVATE KEY-----/.test(bk.ebKey)) return toast('Add the Application ID and the .pem key first', 4000); wzGo(1); };
-        return;
+        next.onclick = () => { read(); if (!bk.ebAppId || !/-----BEGIN PRIVATE KEY-----/.test(bk.ebKey)) return toast('Add the Application ID and the .pem key first', 4000); wzNext(); };
       }
       if (id === 'plaidKeys') {
         const read = () => { bk.plaidId = $('#wzPid', b).value.trim(); bk.plaidSecret = $('#wzPsec', b).value.trim(); save(); };
         $('#wzPid', b).onchange = read; $('#wzPsec', b).onchange = read;
-        next.onclick = () => { read(); if (!bk.plaidId || !bk.plaidSecret) return toast('Paste both keys first'); wzGo(1); };
-        return;
+        next.onclick = () => { read(); if (!bk.plaidId || !bk.plaidSecret) return toast('Paste both keys first'); wzNext(); };
       }
-      if (id === 'connect') {
+      if (id === 'bank') {
+        if (PUB && !bk.sessionId && !wz.linkUrl) bindBankPick(b, (url) => { wz.linkUrl = url; wzRender(); });
         const c = $('#wzConnect', b);
         if (c) c.onclick = async () => {
           try {
             c.disabled = true; c.textContent = 'Preparing…';
-            if (bk.provider === 'plaid') {
-              const r = await bridge('/plaid/start', {});
-              wz.linkUrl = r.url; bk.pendingState = 'plaid';
-            } else {
-              const st = uid() + uid();
-              const r = await bridge('/start', { redirect_url: EB_REDIRECT(), state: st, bank: 'SEB', country: 'LV' });
-              wz.linkUrl = r.url; bk.pendingState = st;
-            }
-            bk.pendingMode = 'worker'; bk.pendingSince = Date.now(); save();
+            wz.linkUrl = await bankLogin(bk.bankName, bk.country);
             startClaimPolling(); wzRender();
           } catch (e) { toast(e.message, 6000); c.disabled = false; c.textContent = 'Try again'; }
         };
         const ck = $('#wzCheck', b); if (ck) ck.onclick = async () => { if (!(await checkClaim())) toast('Not finished yet'); };
-        next.onclick = () => (bk.sessionId ? wzGo(1) : toast('Connect first, or tap Skip for now'));
-        return;
       }
-      const readPay = () => { const p = $('#wzPay', b); if (p) s.payDay = Math.min(31, Math.max(1, parseInt(p.value, 10) || 1)); };
-      if (id === 'salaryUS') {
-        const calc = bindUsSalary(b);
-        next.onclick = () => { const r = calc(); if (!r.gross) return toast('Enter your salary'); readPay(); s.expectedNet = r.netMonth; s.useExpected = true; save(); wzGo(1); };
-        return;
-      }
-      if (id === 'salaryLV') {
-        const calc = () => {
-          s.salary.gross = L.num($('#wzGross', b).value); s.salary.taxBook = $('#wzBook', b).checked; s.salary.dependents = parseInt($('#wzDeps', b).value, 10) || 0;
-          const r = L.salaryNet(s.salary.gross, s.salary);
-          $('#wzNet', b).innerHTML = s.salary.gross ? `Take-home <b class="num">${money(r.net)}</b> / month` : 'Enter your gross salary';
-          return r;
+      if (id === 'payday') {
+        next.onclick = () => {
+          const d = parseInt($('#wzPay', b).value, 10); if (!(d >= 1 && d <= 31)) return toast('Enter a day from 1 to 31');
+          if (d !== s.payDay) { s.payDay = d; save(); render(); }
+          wzDone(id);
         };
-        ['#wzGross', '#wzDeps'].forEach((q) => ($(q, b).oninput = calc)); $('#wzBook', b).onchange = calc; calc();
-        next.onclick = () => { const r = calc(); if (!s.salary.gross) return toast('Enter your salary'); readPay(); s.expectedNet = r.net; s.useExpected = true; save(); wzGo(1); };
-        return;
       }
       if (id === 'savings') {
         next.onclick = () => {
-          s.monthlySaving = L.num($('#wzSave', b).value); s.goal = L.num($('#wzGoal', b).value); s.startingSaved = L.num($('#wzStart', b).value);
-          s.minDaily = Math.max(0, L.num($('#wzMin', b).value));
-          s.backup.id = s.backup.id || uid() + uid();
-          s.startDate = today; s.statsFrom = today; save();
-          try { localStorage.removeItem(WZ_KEY); } catch (e) {}
-          wz.open = false; closeSheet(); render(); toast('All set');
-          setTimeout(() => runBackup(false), 500);
-          if (state.settings.bank.sessionId) bankSync(false);
+          const m = Math.max(0, L.num($('#wzSave', b).value));
+          // a budget started today has no days behind it: nothing to keep at the old saving
+          if (s.startDate === today) { s.monthlySaving = m; delete s.savingLog; } else setMonthlySaving(m);
+          s.goal = Math.max(0, L.num($('#wzGoal', b).value)); s.startingSaved = L.num($('#wzStart', b).value);
+          save(); render(); wzDone(id);
         };
-        return;
       }
-      if (next) next.onclick = () => wzGo(1);
+      if (id === 'balance') {
+        const inp = $('#wzBal', b);
+        inp.oninput = () => {
+          const raw = inp.value.trim(), a = L.accountBalance(ledger, state, today), ts = withCatchup(L.todayStatus(ledger, today));
+          const left = a ? L.r2(ts.remainingMonth + L.num(raw) - a.total) : 0;
+          $('#wzBalOut', b).innerHTML = raw === '' || !a ? '' : boxesHtml([['Left to spend', money(left), left < 0 ? 'bad' : ''], ['Days left', String(ts.daysLeft), '']]);
+        };
+        next.onclick = () => {
+          const raw = inp.value.trim();
+          if (raw === '' && !setupIsDone(id)) return toast('Enter the amount, or skip');
+          if (raw !== '') { setAccount(L.num(raw)); save(); render(); }
+          wzDone(id);
+        };
+      }
+      if (id === 'bills') {
+        next.onclick = () => {
+          const names = $$('.wzBn', b), am = $$('.wzBa', b);
+          am.forEach((x, i) => {
+            const amt = L.num(x.value); if (amt <= 0) return;
+            (state.reserves = state.reserves || []).push({ id: uid(), created: Date.now() + i, name: names[i].value.trim() || 'Reserved', amount: L.r2(amt), date: today, due: '' });
+          });
+          save(); render(); wzDone(id);
+        };
+      }
+      if (id === 'live') {
+        const l = $('#wzLive', b); if (l) l.onclick = () => AB().openNotificationAccess();
+        const i = $('#wzInfo', b); if (i) i.onclick = (e) => { e.preventDefault(); AB().openAppInfo(); };
+      }
     });
-  }
-
-  // ---------------- US salary form (setup) ----------------
-  function usSalaryHtml() {
-    const u = state.settings.us;
-    const states = window.USTax.stateList();
-    return `<div class="field"><label>State</label><select id="usState"><option value="">Choose your state</option>${states.map((x) => `<option value="${x.code}" ${u.state === x.code ? 'selected' : ''}>${esc(x.name)}${x.none ? ' (no state income tax)' : ''}</option>`).join('')}</select></div>
-      <div class="field-row">
-        <div class="field"><label>Filing status</label><select id="usFiling"><option value="single" ${u.filing === 'single' ? 'selected' : ''}>Single</option><option value="married" ${u.filing === 'married' ? 'selected' : ''}>Married, joint</option><option value="head" ${u.filing === 'head' ? 'selected' : ''}>Head of household</option></select></div>
-        <div class="field"><label>Kids / dependents</label><input id="usDeps" inputmode="numeric" value="${u.dependents || 0}"></div>
-      </div>
-      <div class="field-row">
-        <div class="field"><label>Gross pay (before tax), $</label><input id="usGross" inputmode="decimal" value="${u.gross || ''}" placeholder="e.g. 60000"></div>
-        <div class="field"><label>Per</label><select id="usPer"><option value="year" ${u.per === 'year' ? 'selected' : ''}>Year</option><option value="month" ${u.per === 'month' ? 'selected' : ''}>Month</option><option value="biweek" ${u.per === 'biweek' ? 'selected' : ''}>2 weeks</option><option value="week" ${u.per === 'week' ? 'selected' : ''}>Week</option></select></div>
-      </div>
-      <div class="field"><label>401k / health insurance taken from pay, $ per month <span class="muted">optional</span></label><input id="usPre" inputmode="decimal" value="${u.pretaxMonth || ''}"></div>
-      <div class="netbox" id="usOut"></div>`;
-  }
-  function bindUsSalary(b) {
-    const u = state.settings.us;
-    const calc = () => {
-      u.state = $('#usState', b).value; u.filing = $('#usFiling', b).value; u.dependents = parseInt($('#usDeps', b).value, 10) || 0;
-      u.gross = L.num($('#usGross', b).value); u.per = $('#usPer', b).value; u.pretaxMonth = L.num($('#usPre', b).value); save();
-      const year = u.gross * (window.USTax.PER_YEAR[u.per] || 1);
-      const r = window.USTax.usNet(year, { state: u.state, filing: u.filing, dependents: u.dependents, pretax: u.pretaxMonth * 12 });
-      const m = (x) => money(x / 12);
-      $('#usOut', b).innerHTML = !year ? 'Enter your gross pay' : !u.state ? 'Choose your state' : `
-        <div class="row"><span class="label">Gross</span><span class="num">${m(r.gross)}</span></div>
-        ${r.pretax ? `<div class="row"><span class="label">401k / health</span><span class="num">-${m(r.pretax)}</span></div>` : ''}
-        <div class="row"><span class="label">Federal income tax</span><span class="num">-${m(r.federal)}</span></div>
-        <div class="row"><span class="label">Social Security + Medicare</span><span class="num">-${m(r.socialSecurity + r.medicare)}</span></div>
-        <div class="row"><span class="label">${esc(window.USTax.STATES[u.state].n)} income tax</span><span class="num">-${m(r.state)}</span></div>
-        <div class="row total"><span>Take-home per month</span><span class="num good" style="font-size:20px">${money(r.netMonth)}</span></div>
-        <div class="small muted" style="margin-top:4px">2026 estimate. City/local taxes and state disability deductions are not included.</div>`;
-      return year && u.state ? r : { gross: 0 };
-    };
-    ['#usState', '#usFiling', '#usPer'].forEach((q) => ($(q, b).onchange = calc));
-    ['#usDeps', '#usGross', '#usPre'].forEach((q) => ($(q, b).oninput = calc));
-    calc();
-    return calc;
   }
 
   // Settings: the minimum daily budget (every catch-up day gets exactly this) and this month's overspend, which
@@ -2307,8 +2406,9 @@
     const label = bankLabel();
     const lastBk = bkmeta.lastOkMs ? `${dShort(L.todayStr(new Date(bkmeta.lastOkMs)))} ${new Date(bkmeta.lastOkMs).toTimeString().slice(0, 5)}` : 'never';
     openSheet(`<h3>Settings</h3>
+      <button class="btn primary block" id="stSetup" style="margin-bottom:14px">${setupLeft().length ? 'Finish setup' : 'Redo setup'}</button>
+      ${PUB ? subSettingsHtml() : ''}
       <div class="field"><label>Pay day</label><input id="stPay" inputmode="numeric" value="${s.payDay}"><div class="hint">A budget month starts on this day, or on the day its advance arrives (up to 15 days before).</div></div>
-      <div class="field"><label>Expected salary, ${SYM} <span class="muted">empty = off</span></label><input id="stExp" class="num" inputmode="decimal" value="${s.useExpected && L.num(s.expectedNet) > 0 ? s.expectedNet : ''}"><div class="hint">On: a month without its salary yet is planned with this. Off: only money that has arrived counts.</div></div>
       <details class="fold"><summary><span>Start dates, opening carry, currency</span><span class="chev-s">▾</span></summary>
       <div class="field"><label>Budget start date</label><input id="stStart" type="date" value="${s.startDate || today}"><div class="hint">Months before this are ignored.</div></div>
       <div class="field"><label>Statistics start date</label><input id="stStats" type="date" value="${s.statsFrom || s.startDate || today}"><div class="hint">Days before this don't count in any graph or average.</div></div>
@@ -2324,19 +2424,19 @@
       <div class="actions">${isOwner() ? '' : `<button class="btn primary" id="bpPw">${s.backup.hasPassword ? 'Change password' : 'Set password'}</button>`}<button class="btn" id="bpNow">Back up now</button></div>
       <div class="hint" style="margin-bottom:8px">${isOwner() ? 'Owner backup: restore with your owner password and passphrase.' : s.backup.hasPassword ? 'Deleted the app or new phone? Choose Restore on the first screen and enter your password.' : 'Set a password so you can restore your budget on a new phone.'}</div>
       ${bkmeta.conflict ? '<div class="actions"><button class="btn danger" id="bpReplace">Replace the old backup with this phone</button><button class="btn" id="bpRestore">Restore it</button></div>' : ''}
-      <details style="margin:8px 0"><summary class="small muted" style="cursor:pointer">Advanced: extra passphrase, own server</summary>
+      <details style="margin:8px 0${PUB ? ';display:none' : ''}"><summary class="small muted" style="cursor:pointer">Advanced: extra passphrase, own server</summary>
         <div class="field" style="margin-top:10px;${isOwner() ? '' : 'display:none'}"><label>Owner backup passphrase <span class="muted">8+ characters</span></label><input id="bpPass" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" value="${esc(s.backup.pass)}" autocomplete="off"><div class="hint">If set, restoring needs the recovery code AND this passphrase. If you forget it, the backup cannot be opened.</div></div>
         <div class="field"><label>Server URL <span class="muted">empty = CBudget server</span></label><input id="bkUrl" value="${esc(bk.workerUrl)}" placeholder="${esc(DEFAULT_BRIDGE)}" autocapitalize="none" autocorrect="off"></div>
         <div class="field"><label>Owner password <span class="muted">app owner only</span></label><input id="bkTok" type="password" value="${esc(bk.token)}"></div>
       </details>
 
       <h3 style="margin-top:22px">Bank sync</h3>
-      <div class="field"><label>Bank</label><select id="bkProv"><option value="eb" ${plaidMode ? '' : 'selected'}>SEB (Latvia)</option><option value="plaid" ${plaidMode ? 'selected' : ''}>America First Credit Union (USA)</option></select></div>
-      ${plaidMode ? plaidKeysHtml() : isOwner() ? '' : ebKeysHtml()}
+      ${PUB ? '' : `<div class="field"><label>Bank</label><select id="bkProv"><option value="eb" ${plaidMode ? '' : 'selected'}>SEB (Latvia)</option><option value="plaid" ${plaidMode ? 'selected' : ''}>America First Credit Union (USA)</option></select></div>`}
+      ${PUB ? '' : plaidMode ? plaidKeysHtml() : isOwner() ? '' : ebKeysHtml()}
       <div class="small muted" style="margin-bottom:10px">${connected ? `Connected · ${bk.accounts.length} account(s) · last sync ${bk.lastSync ? dShort(bk.lastSync.slice(0, 10)) + ' ' + bk.lastSync.slice(11, 16) : 'never'}${bk.validUntil ? ' · consent until ' + dShort(bk.validUntil.slice(0, 10)) : ''}` : bk.pendingState ? 'Waiting for the bank login to finish…' : 'Not connected.'}${bk.lastError ? `<div class="bad" style="margin-top:4px">Last problem: ${esc(bk.lastError)}</div>` : ''}</div>
       <div class="toggle"><span>Import incoming payments as income</span><input type="checkbox" id="bkInc" ${bk.importIncome ? 'checked' : ''}></div>
       <div class="field"><label>Ignore transactions containing (comma separated)</label><input id="bkIgn" value="${esc(bk.ignore)}" placeholder="own transfer, savings, your name"></div>
-      <div class="actions"><button class="btn primary" id="bkConnect">${connected ? 'Reconnect ' + label : 'Connect ' + label}</button>${connected ? '<button class="btn" id="bkSync">Sync now</button>' : ''}${bk.pendingState ? '<button class="btn" id="bkCheck">I finished, check now</button>' : ''}</div>
+      <div class="actions"><button class="btn primary" id="bkConnect">${PUB ? (connected ? 'Reconnect or change bank' : 'Connect bank') : connected ? 'Reconnect ' + label : 'Connect ' + label}</button>${connected ? '<button class="btn" id="bkSync">Sync now</button>' : ''}${bk.pendingState ? '<button class="btn" id="bkCheck">I finished, check now</button>' : ''}</div>
 
       ${liveSettingsHtml()}
       ${findSettingsHtml()}
@@ -2346,8 +2446,12 @@
       <div class="actions"><button class="btn" id="dExport">Export backup file</button><button class="btn" id="dImport">Import backup file</button></div>
       <input type="file" id="dFile" accept="application/json" hidden>
       <div class="actions"><button class="btn ghost" id="dUpdate">Check for update</button><button class="btn danger" id="dReset">Erase all</button></div>
+      ${PUB ? legalHtml() : ''}
       <p class="small muted" style="text-align:center;margin-top:16px">Version ${esc(window.APP_VERSION || 'dev')} · data on this device + encrypted backup${isOwner() ? ' · owner' : ''}</p>`, (b) => {
+      $('#stSetup', b).onclick = () => openOnboarding(!setupLeft().length);
+      if (PUB) { bindSubSettings(b); bindLegal(b); }
       const readBridge = () => {
+        if (PUB) return;
         bk.workerUrl = $('#bkUrl', b).value.trim().replace(/\/+$/, ''); bk.token = $('#bkTok', b).value.trim();
         const p = $('#bpPass', b).value;
         if (p && p.length < 8) { toast('Passphrase needs 8+ characters'); return; }
@@ -2358,7 +2462,6 @@
       $('#stStart', b).onchange = (e) => { s.startDate = e.target.value || today; state.dayLimits = {}; save(); render(); };
       $('#stStats', b).onchange = (e) => { s.statsFrom = e.target.value || s.startDate; save(); render(); };
       $('#stCarry', b).onchange = (e) => { s.openingCarry = L.num(e.target.value); save(); render(); };
-      $('#stExp', b).onchange = (e) => { s.expectedNet = L.num(e.target.value); s.useExpected = s.expectedNet > 0; save(); render(); };
       bindOverspendSettings(b);
       $('#stCur', b).onchange = (e) => { s.currency = e.target.value; setCurrency(); save(); render(); openSettings(); };
       $('#bkUrl', b).onchange = readBridge; $('#bkTok', b).onchange = readBridge;
@@ -2381,8 +2484,9 @@
       };
       $('#bkInc', b).onchange = (e) => { bk.importIncome = e.target.checked; save(); };
       $('#bkIgn', b).onchange = (e) => { bk.ignore = e.target.value; save(); };
-      const readKeys = plaidMode ? bindPlaidKeys(b) : isOwner() ? () => {} : bindEbKeys(b);
+      const readKeys = PUB ? () => {} : plaidMode ? bindPlaidKeys(b) : isOwner() ? () => {} : bindEbKeys(b);
       $('#bkConnect', b).onclick = () => {
+        if (PUB) return openBankPick();
         readBridge(); readKeys();
         if (plaidMode && (!bk.plaidId || !bk.plaidSecret)) return toast('Paste your Plaid client_id and secret first', 4000);
         if (!plaidMode && !isOwner() && (!bk.ebAppId || !bk.ebKey)) return toast('Add your Enable Banking Application ID and private key first', 4000);
@@ -2398,7 +2502,7 @@
       $('#dFile', b).onchange = (e) => importData(e.target.files[0]);
       $('#dUpdate', b).onclick = checkUpdate;
       $('#dReset', b).onclick = () => {
-        if (prompt('Type ERASE to delete all budget data on this device (your cloud backup is kept)') === 'ERASE') { localStorage.removeItem(STORE_KEY); localStorage.removeItem(META_KEY); localStorage.removeItem('budget.wizard'); bkmeta = {}; state = load(); setCurrency(); closeSheet(); render(); setTimeout(openOnboarding, 300); }
+        if (prompt('Type ERASE to delete all budget data on this device (your cloud backup is kept)') === 'ERASE') wipeLocal();
       };
     });
   }
@@ -2582,7 +2686,10 @@
         const data = JSON.parse(r.result);
         if (!data.settings || !Array.isArray(data.expenses)) throw new Error('Not a budget backup');
         if (!confirm(`Replace current data with backup (${data.expenses.length} expenses, ${data.incomes.length} incomes)?`)) return;
-        state = migrate(data); save(); closeSheet(); render(); toast('Backup restored');
+        const was = state.settings;
+        state = migrate(data);
+        if (PUB) Object.assign(state.settings, { account: was.account, bank: was.bank, sub: was.sub, backup: was.backup }); // this app's own account, bank and plan stay
+        save(); closeSheet(); render(); toast('Backup restored');
       } catch (e) { toast('Import failed: ' + e.message); }
     };
     r.readAsText(file);
@@ -2644,15 +2751,24 @@
   }
 
   // Move this install's server data (backup, bank link) to the account that belongs to the password.
-  async function setPassword(pw) {
+  // Public app: the account comes from email and password together (so two people with the same password never
+  // meet). Both stay on the phone; the server only sees what is worked out from them.
+  const emailField = (id) => (PUB ? `<div class="field"><label>Email</label><input id="${id}" type="email" value="${esc(state.settings.backup.email || '')}" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="email"></div>` : '');
+  function accountText(pw, email) {
     if (!pw || pw.length < 8) throw new Error('Password needs at least 8 characters');
-    const acc = await BB.deriveAccount(pw);
+    if (!PUB) return pw;
+    const m = String(email || '').trim().toLowerCase();
+    if (!/^\S+@\S+\.\S+$/.test(m)) throw new Error('Enter your email');
+    return m + '\n' + pw;
+  }
+  async function setPassword(pw, email) {
+    const acc = await BB.deriveAccount(accountText(pw, email));
     if (acc.uid !== state.settings.account.uid) {
       try { await bridge('/account/move', acc); }
-      catch (e) { if (/already in use/i.test(e.message)) throw new Error('That password is already taken. Choose a different one.'); throw e; }
+      catch (e) { if (/already in use/i.test(e.message)) throw new Error(PUB ? 'You already have an account with this email and password. Restore it instead.' : 'That password is already taken. Choose a different one.'); throw e; }
       state.settings.account = acc;
     }
-    state.settings.backup.hasPassword = true; state.settings.backup.pass = ''; save();
+    state.settings.backup.hasPassword = true; state.settings.backup.pass = ''; if (PUB) state.settings.backup.email = email.trim(); save();
     bkmeta.dirty = true; saveMeta();
     if (state.settings.startDate) await runBackup(true, true); // re-encrypt the backup with the new password right away
   }
@@ -2660,11 +2776,12 @@
     const has = state.settings.backup.hasPassword;
     openSheet(`<h3>${has ? 'Change password' : 'Set a password'}</h3>
       <p class="small muted">Your password brings your budget back if you delete the app or get a new phone. Nobody can reset it, so write it down.</p>
+      ${emailField('pwMail')}
       <div class="field"><label>${has ? 'New password' : 'Password'} (8+ characters)</label><input id="pwNew" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"></div>
       <button class="btn primary block" id="pwGo">Save password</button>`, (b) => {
       $('#pwGo', b).onclick = async () => {
         const btn = $('#pwGo', b); btn.disabled = true; btn.textContent = 'Saving…';
-        try { await setPassword($('#pwNew', b).value); closeSheet(); render(); toast('Password saved'); }
+        try { await setPassword($('#pwNew', b).value, PUB ? $('#pwMail', b).value : ''); closeSheet(); render(); toast('Password saved'); }
         catch (e) { toast(e.message, 5000); btn.disabled = false; btn.textContent = 'Save password'; }
       };
     });
@@ -2677,12 +2794,170 @@
     else toast('Recovery code copied. Paste it into your notes.', 4000);
     state.settings.backup.codeSaved = true; save(); render();
   }
+  // ---------------- public app: bank list, subscription, legal ----------------
+  const netMsg = (e) => (/fetch|network|load failed/i.test(String(e && e.message)) && !(e && e.status) ? 'The CBudget server is not reachable. Try again later.' : e.message);
+  /** Start a bank login. Returns the address of the login page; the server collects the result (checkClaim). */
+  async function bankLogin(name, country) {
+    const bk = state.settings.bank;
+    let url, st;
+    if (country === 'US') { url = (await bridge('/plaid/start', {})).url; st = 'plaid'; }
+    else {
+      st = hex(20);
+      url = (await bridge('/start', { redirect_url: EB_REDIRECT(), state: st, bank: name, country })).url;
+    }
+    bk.pendingState = st; bk.pendingMode = 'worker'; bk.pendingSince = Date.now(); save();
+    return url;
+  }
+  const bankCache = {};
+  function bankPickHtml() {
+    const us = state.settings.country === 'US';
+    return `<h3>Connect your bank</h3><p class="small muted">Tap your bank and log in. CBudget can only read your payments, never move money.</p>
+      ${us ? '<button class="btn primary block" id="pkUs">Connect bank</button>' : '<div id="pkList" class="small muted">Loading banks…</div>'}`;
+  }
+  function bindBankPick(b, onUrl) {
+    const s = state.settings, bk = s.bank, c = s.country || 'LV';
+    const go = async (btn, name, provider) => {
+      // opened right on the tap, so the browser doesn't block it; the login address follows a moment later
+      const tab = AB() || isStandalone() ? null : window.open('', '_blank');
+      const label = btn.innerHTML; btn.disabled = true; btn.textContent = 'Opening…';
+      try {
+        const url = await bankLogin(name, c);
+        if (bk.provider !== provider || bk.bankName !== name) { bk.provider = provider; bk.bankName = name; bk.country = c; save(); }
+        if (AB()) openInBrowser(url); else if (tab) tab.location.href = url;
+        startClaimPolling(); onUrl(url);
+      } catch (e) { if (tab) tab.close(); toast(netMsg(e), 6000); btn.disabled = false; btn.innerHTML = label; }
+    };
+    const us = $('#pkUs', b); if (us) us.onclick = () => go(us, 'Bank', 'plaid');
+    const box = $('#pkList', b); if (!box) return;
+    const show = (list) => {
+      box.className = '';
+      box.innerHTML = `${list.length > 8 ? '<div class="field"><input id="pkFind" placeholder="Search"></div>' : ''}${list.map((n, i) => `<button class="choice" data-bank="${i}"><b>${esc(n)}</b></button>`).join('')}`;
+      $$('[data-bank]', box).forEach((x) => (x.onclick = () => go(x, list[+x.dataset.bank], 'eb')));
+      const f = $('#pkFind', box); if (f) f.oninput = () => { const q = f.value.trim().toLowerCase(); $$('[data-bank]', box).forEach((x) => (x.hidden = !list[+x.dataset.bank].toLowerCase().includes(q))); };
+    };
+    if (bankCache[c]) return show(bankCache[c]);
+    bridge('/banks', { country: c }).then((r) => { bankCache[c] = r.banks || []; if (box.isConnected) show(bankCache[c]); })
+      .catch((e) => { box.textContent = e.status ? e.message : 'Bank connections are not open yet. Skip this and add payments by hand for now.'; });
+  }
+  function openBankPick() {
+    openSheet(bankPickHtml(), (b) => bindBankPick(b, (url) => openSheet(`<h3>Log in to ${esc(bankLabel())}</h3>
+      <p class="small muted">Log in at your bank, then come back here. The app notices it by itself.</p>
+      <a class="btn primary block" href="${esc(url)}" target="_blank" rel="noopener" id="bkOpen" data-ext>Open bank login</a>
+      <div class="actions" style="margin-top:10px"><button class="btn ghost block" id="bkDone">I finished, check now</button></div>`, (d) => {
+      bindCopyPaste(d);
+      $('#bkDone', d).onclick = async () => { if (!(await checkClaim())) toast('Not finished yet'); };
+    })));
+  }
+
+  // The plan. The server decides who may use the bank connection; what is kept here only opens the screens, also
+  // offline (3 extra days after the paid time, for a payment that renews late).
+  const PRICE = { month: 1, year: 9.6 };
+  const SUB_GRACE = 3 * 864e5;
+  function subOk() { const x = state.settings.sub; return !PUB || !!(x && (x.free || L.num(x.until) + SUB_GRACE > Date.now())); }
+  const locked = () => PUB && !needsSetup() && !subOk();
+  function subLost() { const x = state.settings.sub; if (x && !x.key) { state.settings.sub = null; save(); render(); } else subSync(true); }
+  let subBusy = false, subAt = 0;
+  async function subSync(force) {
+    if (!PUB || subBusy || !navigator.onLine || (!force && Date.now() - subAt < 6 * 3600e3 && !state.settings.subPending)) return;
+    subBusy = true;
+    try {
+      const x = state.settings.sub, was = JSON.stringify(x || null);
+      let r = await bridge('/sub/status', {});
+      if (!r.active && x && x.key) r = await bridge('/sub/code', { key: x.key }).catch((e) => { if (e.status === 403) return {}; throw e; });
+      subAt = Date.now();
+      state.settings.sub = r.active ? { until: r.until || 0, free: !!r.free, plan: r.plan || '', ends: !!r.ends, key: (x && x.key) || '' } : null;
+      if (r.active) state.settings.subPending = false;
+      if (JSON.stringify(state.settings.sub) !== was) { save(); render(); }
+    } catch (e) { /* server not reachable: keep what we know */ }
+    finally { subBusy = false; }
+  }
+  // A code is never compared as text: it goes through a slow one-way hash and only that result is known here.
+  async function codeKey(code) {
+    const C = CFG.code; if (!C || !code) return '';
+    const un = (h) => Uint8Array.from(h.match(/../g), (x) => parseInt(x, 16)), he = (b) => Array.from(new Uint8Array(b), (x) => x.toString(16).padStart(2, '0')).join('');
+    const base = await crypto.subtle.importKey('raw', new TextEncoder().encode(code), 'PBKDF2', false, ['deriveBits']);
+    const key = he(await crypto.subtle.deriveBits({ name: 'PBKDF2', hash: 'SHA-256', salt: un(C.salt), iterations: C.n }, base, 256));
+    return he(await crypto.subtle.digest('SHA-256', un(key))) === C.hash ? key : '';
+  }
+  function planHtml() {
+    const x = state.settings.sub;
+    if (subOk()) return `<h3>Your plan</h3><div class="banner">Active ✓</div>`;
+    const yr = ui.plan !== 'month';
+    return `<h3>Choose your plan</h3>
+      <button class="choice ${yr ? 'on' : ''}" data-plan="year"><b>${fmtEur(PRICE.year / 12)} a month</b><span>Billed ${fmtEur(PRICE.year)} once a year. Save 20%</span></button>
+      <button class="choice ${yr ? '' : 'on'}" data-plan="month"><b>${fmtEur(PRICE.month)} a month</b><span>Billed every month</span></button>
+      ${ui.payUrl ? `<div style="margin-top:14px">${linkBtn(ui.payUrl, 'Open payment page', true)}</div><button class="linkbtn" id="plCheck">I paid, check now</button>`
+        : `<button class="btn primary block" id="plPay" style="margin-top:14px">Subscribe for ${yr ? fmtEur(PRICE.year) + ' a year' : fmtEur(PRICE.month) + ' a month'}</button>`}
+      <p class="small muted" style="text-align:center">Renews by itself. Cancel any time in Settings.<br>By subscribing you accept the <a href="terms.html" data-ext>terms</a>.</p>
+      <details${ui.codeOpen ? ' open' : ''}><summary class="small muted" style="cursor:pointer">Have a code?</summary>
+        <div class="copyrow" style="margin-top:8px"><input id="plCode" type="password" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"><button class="btn" id="plUse">Use</button></div></details>`;
+  }
+  const fmtEur = (x) => new Intl.NumberFormat('lv-LV', { style: 'currency', currency: 'EUR' }).format(x);
+  function bindPlan(b, redraw) {
+    $$('[data-plan]', b).forEach((x) => (x.onclick = () => { ui.plan = x.dataset.plan; ui.payUrl = ''; redraw(); }));
+    $$('a[data-ext]', b).forEach((a) => { if (AB()) a.onclick = (e) => { e.preventDefault(); openInBrowser(a.href); }; else a.target = '_blank'; });
+    const p = $('#plPay', b); if (p) p.onclick = async () => {
+      p.disabled = true; p.textContent = 'Opening…';
+      try {
+        const r = await bridge('/sub/checkout', { plan: ui.plan === 'month' ? 'month' : 'year' });
+        ui.payUrl = r.url; state.settings.subPending = true; save(); redraw();
+      } catch (e) { toast(e.status ? e.message : 'Payments are not open yet', 5000); redraw(); }
+    };
+    const c = $('#plCheck', b); if (c) c.onclick = async () => { await subSync(true); if (subOk()) { ui.payUrl = ''; redraw(); } else toast('No payment yet'); };
+    const u = $('#plUse', b); if (u) u.onclick = async () => {
+      const v = $('#plCode', b).value.trim().toLowerCase(); if (!v) return;
+      u.disabled = true; u.textContent = 'Checking…';
+      const key = await codeKey(v).catch(() => '');
+      if (!key) { u.disabled = false; u.textContent = 'Use'; return toast('That code does not work'); }
+      state.settings.sub = { free: true, until: 0, plan: '', key }; save(); render(); redraw(); subSync(true);
+    };
+  }
+  function openPlan() { openSheet(planHtml(), (b) => bindPlan(b, () => { if (subOk()) { closeSheet(); render(); toast('Active'); autoSync(); } else openPlan(); })); }
+  function renderLocked(tab) {
+    const v = $('#view-' + tab);
+    v.innerHTML = `${tab === 'today' ? setupCardHtml() : ''}<div class="card hero"><div class="caption">CBudget</div><div class="big" style="font-size:36px">Choose a plan to start</div>
+      <p class="muted">From ${fmtEur(PRICE.year / 12)} a month.</p><button class="btn primary block lk-go">See plans</button></div>`;
+    $('.lk-go', v).onclick = openPlan;
+    bindSetupCard(v);
+  }
+  function subSettingsHtml() {
+    const x = state.settings.sub;
+    if (!subOk()) return `<h3>Subscription</h3><div class="actions"><button class="btn primary" id="sbGo">Choose a plan</button></div>`;
+    return `<h3>Subscription</h3><div class="row"><span class="label">${x.free ? 'Free access' : x.plan === 'year' ? 'Yearly' : 'Monthly'}</span><span>${x.free ? 'Active' : `${x.ends ? 'Ends' : 'Renews'} ${dShort(L.todayStr(new Date(L.num(x.until))))}`}</span></div>
+      ${x.free || x.ends ? '' : '<div class="actions"><button class="btn ghost" id="sbStop">Cancel subscription</button></div>'}`;
+  }
+  function bindSubSettings(b) {
+    const g = $('#sbGo', b); if (g) g.onclick = openPlan;
+    const c = $('#sbStop', b); if (c) c.onclick = async () => {
+      if (!confirm('Cancel? You keep access until the paid time ends.')) return;
+      try { await bridge('/sub/cancel', {}); await subSync(true); toast('Cancelled'); openSettings(); } catch (e) { toast(netMsg(e), 5000); }
+    };
+  }
+  function legalHtml() {
+    return `<details class="fold" style="margin-top:22px"><summary><span class="muted">More</span><span class="chev-s">▾</span></summary>
+      <details><summary class="small muted" style="cursor:pointer">Legal and account</summary>
+        <div class="small" style="margin:10px 0"><a href="privacy.html" data-ext style="color:inherit">Privacy policy</a> · <a href="terms.html" data-ext style="color:inherit">Terms</a></div>
+        <button class="btn danger" id="lgDel">Delete account</button></details></details>`;
+  }
+  function bindLegal(b) {
+    $$('a[data-ext]', b).forEach((a) => { if (AB()) a.onclick = (e) => { e.preventDefault(); openInBrowser(a.href); }; else a.target = '_blank'; });
+    $('#lgDel', b).onclick = async () => {
+      if (prompt('This deletes your backup, bank connection and subscription on the server, and all data on this phone. Type DELETE') !== 'DELETE') return;
+      try { await bridge('/account/delete', {}); } catch (e) { return toast('Not deleted: ' + netMsg(e), 6000); }
+      wipeLocal(); toast('Account deleted');
+    };
+  }
+  function wipeLocal() {
+    localStorage.removeItem(STORE_KEY); localStorage.removeItem(META_KEY); bkmeta = {}; state = load();
+    if (!state.settings.account.uid) state.settings.account = { uid: hex(16), secret: hex(32) };
+    setCurrency(); closeSheet(); render(); setTimeout(() => openOnboarding(), 300);
+  }
   // ---------------- encrypted cloud backup (your Worker, one slot, at most 3 a day) ----------------
   // On by default for everyone: encrypted with your own passphrase if you set one, otherwise with this install's secret.
   const backupReady = () => !!(bridgeUrl() && (isOwner() || state.settings.account.uid) && backupKey() && backupKey().length >= 8 && state.settings.startDate);
   let backingUp = false;
   async function runBackup(force, override) {
-    if (backingUp || !BB || !backupReady() || !navigator.onLine) return;
+    if (backingUp || !BB || !backupReady() || !navigator.onLine || locked()) return;
     if (bkmeta.conflict && !override) return; // paused until the user restores or replaces the other backup
     const now = Date.now(), day = L.todayStr();
     if (!BB.shouldBackup(bkmeta, now, day, force)) return;
@@ -2733,31 +3008,33 @@
 
   function openRestore(fromSettings) {
     openSheet(`<h3>Restore your budget</h3>
-      <div class="small muted" style="margin-bottom:10px">Enter the password you set. Your latest backup replaces the data on this device.</div>
+      <div class="small muted" style="margin-bottom:10px">Enter the ${PUB ? 'email and password' : 'password'} you set. Your latest backup replaces the data on this device.</div>
+      ${emailField('rcMail')}
       <div class="field"><label>Password</label><input id="rcPw" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"></div>
       <button class="btn primary block" id="rcGo">Restore</button>
-      <details style="margin-top:12px"><summary class="small muted" style="cursor:pointer">App owner</summary>
+      <details style="margin-top:12px${PUB ? ';display:none' : ''}"><summary class="small muted" style="cursor:pointer">App owner</summary>
         <div class="field" style="margin-top:10px"><label>Owner password</label><input id="rcTok" type="password"></div>
         <div class="field"><label>Owner backup passphrase</label><input id="rcPass" type="text" autocapitalize="none" autocorrect="off" spellcheck="false" autocomplete="off"></div>
       </details>
       <div class="actions" style="margin-top:10px"><button class="btn ghost block" id="rcBack">Cancel</button></div>`, (b) => {
-      $('#rcBack', b).onclick = () => { closeSheet(); if (needsSetup()) setTimeout(openOnboarding, 100); };
+      $('#rcBack', b).onclick = () => { closeSheet(); if (needsSetup()) setTimeout(() => openOnboarding(), 100); };
       $('#rcGo', b).onclick = async () => {
         const btn = $('#rcGo', b);
         try {
           const tok = $('#rcTok', b).value.trim();
           let c, pass = '';
           if (tok) { c = { workerUrl: bridgeUrl(), token: tok, uid: state.settings.account.uid, secret: state.settings.account.secret }; pass = $('#rcPass', b).value; }
-          else { btn.disabled = true; btn.textContent = 'Checking…'; c = await BB.deriveAccount($('#rcPw', b).value); c.workerUrl = ''; }
+          else { btn.disabled = true; btn.textContent = 'Checking…'; c = await BB.deriveAccount(accountText($('#rcPw', b).value, PUB ? $('#rcMail', b).value : '')); c.workerUrl = ''; }
           if (state.expenses.length && !confirm('This replaces the data currently on this device. Continue?')) return;
           const payload = await restoreFromBackup(c, pass);
           if (!tok) state.settings.backup.hasPassword = true;
+          if (PUB) state.settings.backup.email = $('#rcMail', b).value.trim();
           save();
-          try { localStorage.removeItem(WZ_KEY); } catch (e) {}
+          if (PUB) await subSync(true);
           closeSheet(); render(); toast(`Restored backup from ${dShort(String(payload.savedAt || today).slice(0, 10))} (${state.expenses.length} expenses)`, 5000);
           checkClaim(); autoSync();
         } catch (e) {
-          toast(/No backup found/.test(e.message) ? 'No backup found for that password' : e.message, 5000);
+          toast(/No backup found/.test(e.message) ? 'No backup found for that password' : netMsg(e), 5000);
           btn.disabled = false; btn.textContent = 'Restore';
         }
       };
@@ -2769,13 +3046,15 @@
     const bk = state.settings.bank;
     if (!bridgeUrl()) throw new Error('No server set');
     const b = { ...(body || {}) };
-    if (path.startsWith('/plaid/') && bk.plaidId && bk.plaidSecret) b.plaid = { client_id: bk.plaidId, secret: bk.plaidSecret };
-    if (['/start', '/session', '/claim', '/transactions', '/aspsps'].includes(path) && bk.ebAppId && bk.ebKey) b.eb = { app_id: bk.ebAppId, key: bk.ebKey };
+    if (PUB) { /* the server has the bank keys */ }
+    else if (path.startsWith('/plaid/') && bk.plaidId && bk.plaidSecret) b.plaid = { client_id: bk.plaidId, secret: bk.plaidSecret };
+    if (!PUB && ['/start', '/session', '/claim', '/transactions', '/aspsps'].includes(path) && bk.ebAppId && bk.ebKey) b.eb = { app_id: bk.ebAppId, key: bk.ebKey };
     const res = await fetch(bridgeUrl() + path, {
       method: 'POST', headers: { 'content-type': 'application/json', ...authHeaders() },
       body: JSON.stringify(b)
     });
     const data = await res.json().catch(() => ({}));
+    if (PUB && res.status === 402) subLost();
     if (!res.ok) { const er = new Error(data.error || data.message || ('Bridge error ' + res.status)); er.status = res.status; er.details = data.details; throw er; }
     return data;
   }
@@ -2846,7 +3125,10 @@
       bk.accounts = (r.accounts || []).map((a) => ({ uid: a.uid, iban: a.account_id && a.account_id.iban, name: a.name || a.product || '' }));
       bk.validUntil = (r.access && r.access.valid_until) || '';
     }
-    bk.pendingState = ''; bk.pendingMode = ''; bk.lastError = ''; save();
+    bk.pendingState = ''; bk.pendingMode = ''; bk.lastError = ''; setupDone('bank');
+    // connected after the balance was typed: older payments may come in now, so check the balance again
+    if (!bk.lastSync && state.settings.setup && state.settings.setup.done.balance) delete state.settings.setup.done.balance;
+    save();
     toast(`${bankLabel()} connected (${bk.accounts.length} account${bk.accounts.length === 1 ? '' : 's'})`);
     return bankSync(true);
   }
@@ -2868,8 +3150,8 @@
         if (r.error) { bk.pendingState = ''; bk.pendingMode = ''; save(); toast('Bank connection failed: ' + r.error, 6000); return false; }
         await applySession(r);
       }
-      if ($('#bkOpen')) closeSheet();
-      if (wz && wz.open) { wz.linkUrl = ''; wzRender(); }
+      if (wz && wz.open) { wz.linkUrl = ''; if (!$('#sheet').hidden) wzRender(); }
+      else if ($('#bkOpen')) closeSheet();
       return true;
     } catch (e) { return false; }
     finally { claiming = false; }
@@ -2920,7 +3202,7 @@
   let syncing = false;
   async function bankSync(manual) {
     const bk = state.settings.bank;
-    if (syncing || !bk.sessionId || !bridgeUrl()) return;
+    if (syncing || !bk.sessionId || !bridgeUrl() || locked()) return;
     syncing = true; refreshStatus();
     try {
       const start = state.settings.startDate || today;
@@ -3056,7 +3338,7 @@
 
   function liveSettingsHtml() {
     if (!AB()) return '';
-    if (!liveAvailable()) return `<h3 style="margin-top:22px">Live payments</h3><div class="banner">Install the new APK from your GitHub Releases page to log Google Wallet payments instantly.</div>`;
+    if (!liveAvailable()) return `<h3 style="margin-top:22px">Live payments</h3><div class="banner">Install the new version of the app to log Google Wallet payments instantly.</div>`;
     const on = liveAccess();
     const s = state.settings;
     return `<h3 style="margin-top:22px">Live payments (Google Wallet)</h3>
@@ -3100,7 +3382,7 @@
     window.__budget = {
       get state() { return state; }, get ledger() { return ledger; }, get today() { return today; }, L,
       render, recompute, save, uid, withCatchup, catchPlan, autoPlan, bufferPlan: () => bufferPlan(false), bufHaveLive, realLimits, realDay,
-      payWindows, legendItemNear, windowFigures, countsAsIncome, setReserveStatus, waitingPay, isFixedE, bufCfg,
+      payWindows, legendItemNear, openOnboarding, openPlan, setupLeft, locked, windowFigures, countsAsIncome, setReserveStatus, waitingPay, isFixedE, bufCfg,
     };
   }
 
@@ -3109,9 +3391,11 @@
     findSync();
     if (L.todayStr() !== today) render();
     processLive(false);
+    subSync();
     autoSync();
     runBackup(false);
     if (!$('#sheet').hidden && $('#lvAccess')) openSettings(); // refresh access status after visiting Android settings
+    else if (wz && wz.open && !$('#sheet').hidden && wz.id === 'live') wzRender();
     else refreshStatus();
   };
   window.__onLivePayment = function () { processLive(true); };
@@ -3130,14 +3414,14 @@
     const hadController = !!navigator.serviceWorker.controller; // false on the very first install
     navigator.serviceWorker.addEventListener('controllerchange', () => {
       if (reloading || !hadController || bankBusy || /[?&](code|state)=/.test(location.search)) return;
-      reloading = true; sessionStorage.setItem('justUpdated', '1'); location.reload();
+      reloading = true; sessionStorage.setItem(NS + 'justUpdated', '1'); location.reload();
     });
     navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
       swReg = reg;
       // check for a new version whenever the app comes back to the foreground
       document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') reg.update().catch(() => {}); });
     }).catch((e) => console.warn('SW failed', e));
-    if (sessionStorage.getItem('justUpdated')) { sessionStorage.removeItem('justUpdated'); setTimeout(() => toast('Updated to version ' + (window.APP_VERSION || '')), 400); }
+    if (sessionStorage.getItem(NS + 'justUpdated')) { sessionStorage.removeItem(NS + 'justUpdated'); setTimeout(() => toast('Updated to version ' + (window.APP_VERSION || '')), 400); }
   }
 
   // Android back button (called by the native app): close panel, then go to Today, then exit.
@@ -3153,13 +3437,13 @@
     setTimeout(findSync, 1500); // find my phone: the Android app learns where to look
     // the menu reacts on touch, not when the finger lifts (click stays for keyboards and screen readers)
     $$('.tabbar button').forEach((b) => { b.addEventListener('pointerdown', () => showTab(b.dataset.tab)); b.onclick = () => showTab(b.dataset.tab); });
-    $('#fab').onclick = () => (needsSetup() ? openOnboarding() : openExpense(null));
+    $('#fab').onclick = () => (needsSetup() ? openOnboarding() : locked() ? openPlan() : openExpense(null));
     $('#settingsBtn').onclick = openSettings;
     $('#sheetBackdrop').onclick = closeSheet;
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') closeSheet(); });
     // refresh numbers when the day changes or the app returns to the foreground
     document.addEventListener('visibilitychange', () => {
-      if (document.visibilityState === 'visible') { if (L.todayStr() !== today) render(); autoSync(); checkClaim(); runBackup(false); }
+      if (document.visibilityState === 'visible') { if (L.todayStr() !== today) render(); subSync(); autoSync(); checkClaim(); runBackup(false); }
       else runBackup(false); // leaving the app: upload now if something changed and the 8 hour gap has passed
     });
     setInterval(() => { if (L.todayStr() !== today) render(); }, 60000);
@@ -3174,7 +3458,8 @@
     setTimeout(() => runBackup(false), 2500);
     setInterval(() => runBackup(false), 30 * 60e3);
     setInterval(refreshStatus, 60000); // keeps "synced x min ago" fresh; paused in the background
-    if (needsSetup()) setTimeout(openOnboarding, 300);
+    if (PUB) subSync();
+    if (needsSetup()) setTimeout(() => openOnboarding(), 300);
   }
   boot();
 })();

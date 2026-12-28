@@ -371,3 +371,7 @@ a.btn.primary { color: var(--accent-ink); }
 .mbar-days.tall { height: 39px; }
 .mbar-days span { position: absolute; top: 0; transform: translateX(-50%); white-space: nowrap; text-align: center; }
 .mbar-days b { display: block; color: var(--text); font-weight: 600; }
+/* vacation mode: weekday picker */
+.wk-row { display: flex; gap: 5px; }
+.wk { flex: 1; min-width: 0; height: 42px; padding: 0; border-radius: 12px; border: 1px solid var(--line); background: transparent; color: var(--muted); font: inherit; font-size: 13px; }
+.wk.on { background: var(--accent); border-color: var(--accent); color: #14200a; font-weight: 700; }

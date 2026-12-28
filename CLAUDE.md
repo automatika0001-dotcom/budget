@@ -7,4 +7,6 @@
   - a: massive update with extreme overhauls. Almost never.
   - b: a feature added, a larger change, or a bunch of smaller updates shipped as one package (reset c to 0).
   - c: fixes and tweaks. Example: adding the liquid sim was a b bump, tweaks to it are c bumps.
+- There are two apps from this one code: the private one (root) and the public one (public/, worker-public/, android-public/; `PUB` in js/app.js). Every update goes to BOTH unless the user says otherwise or it only makes sense for one (investments, find my phone, own bank keys, owner mode: private only; subscription, legal: public only). js/ and css/ are shared; server changes must be made in worker/ and worker-public/, Android changes in android/ and android-public/, index.html and sw.js in both.
+- Never write the public app's access code anywhere (code, commits, tests, docs). Only its hash is in public/config.js and worker-public/worker.js.
 - Log every feature, change and fix in CHANGELOG.md with each push, and check it before redoing something.

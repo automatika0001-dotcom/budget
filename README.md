@@ -135,3 +135,7 @@ Employee social insurance 10.5%, income tax 25.5% after the 550 € monthly non-
 - `worker/worker.js`: the SEB bridge for Cloudflare
 - `android/`: the native Android app (the address it loads is in `android/app/build.gradle`)
 - `.github/workflows/android.yml`: builds the APK on GitHub
+
+## Public app (test)
+
+Same code, separate app: `https://automatika0001-dotcom.github.io/budget/public/`, APK on the `public-app` release. Its server is `worker-public/`, put on Cloudflare by the "Deploy public server" action once the repo secret `CLOUDFLARE_API_TOKEN` exists. Bank and payment keys are secrets of that Worker (listed at the top of `worker-public/worker.js`).
