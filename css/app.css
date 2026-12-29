@@ -336,8 +336,14 @@ a.btn.primary { color: var(--accent-ink); }
 .mbar-top { display: flex; justify-content: space-between; font-size: 12px; color: var(--muted); margin-bottom: 4px; }
 .mbar-top b { color: var(--text); }
 .mbar-track { height: 8px; border-radius: 6px; background: rgba(255, 255, 255, .07); overflow: hidden; }
-.mbar-fill { height: 100%; border-radius: 6px; background: var(--accent); transition: width .3s; }
+.mbar-fill { position: absolute; top: 0; bottom: 0; left: 0; border-radius: 6px; background: var(--accent); transition: left .3s, width .3s; }
 .mbar.orange .mbar-fill { background: #ffa94d; }
+.mbar-track { position: relative; }
+/* what today adds, not locked in until the day is over: light blue for catch-up, yellow for the buffer */
+.mbar { --gain: #7fd3ff; } .mbar.orange { --gain: #ffe14d; }
+.mbar-gain { position: absolute; top: 0; bottom: 0; background: var(--gain); border-radius: 0 6px 6px 0; transition: left .3s, width .3s; }
+.mbar-gain.eaten, .mbar-fill.eaten { opacity: .28; border-radius: 0; }
+.mbar-top .mbar-add { color: var(--gain); }
 .mbar.thin { margin: 6px 0 2px; } .mbar.thin .mbar-track { height: 5px; }
 .kv { display: grid; grid-template-columns: repeat(auto-fit, minmax(92px, 1fr)); gap: 6px; margin: 6px 0 2px; }
 .kv-box { padding: 6px 8px; border-radius: 10px; background: rgba(255, 255, 255, .04); border: 1px solid var(--line); min-width: 0; }

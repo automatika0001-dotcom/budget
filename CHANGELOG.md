@@ -2,6 +2,11 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.61.0 (2026-12-29)
+- The day catch-up gets paid off, whatever is left of today above the minimum daily budget already builds the buffer. It goes back to catch-up only when nothing is left over (0,00 or less). Today's budget doesn't move because of the switch.
+- Bars: what today adds is light blue in catch-up and yellow in the buffer, because it isn't locked in until the day is over. What an overspend eats stays see-through, both today's part and the main bar. A full buffer shows what it paid today the same way.
+- The number on the bar is what's locked in, with today's part next to it.
+
 ## 1.60.0 (2026-12-28)
 - Public app (test): its own download, address (public/), storage, server (worker-public/) and purple icon. Uses the same code, so updates reach both apps. No investments, own bank keys, owner mode or find my phone in it.
 - Public app: tap a bank and log in (Latvia, Lithuania, Estonia, USA). Subscription 1 € a month or 9,60 € a year, access codes, cancel, delete account, privacy policy and terms (drafts) deep in Settings. Accounts come from email and password together.
