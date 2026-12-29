@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.61.1 (2026-12-29)
+- Stats, Spending over time: the box under the graph says Over even pace or Under even pace and by how much, today's spending included. 0,00 counts as over. No more "Buffer now" there.
+
 ## 1.61.0 (2026-12-29)
 - The day catch-up gets paid off, whatever is left of today above the minimum daily budget already builds the buffer. It goes back to catch-up only when nothing is left over (0,00 or less). Today's budget doesn't move because of the switch.
 - Bars: what today adds is light blue in catch-up and yellow in the buffer, because it isn't locked in until the day is over. What an overspend eats stays see-through, both today's part and the main bar. A full buffer shows what it paid today the same way.

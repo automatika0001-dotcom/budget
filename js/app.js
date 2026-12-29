@@ -1591,6 +1591,7 @@
     if (!ledger.current) { v.innerHTML = '<div class="empty">Finish setup to see statistics.</div>'; return; }
     Object.values(ui.charts).forEach((c) => c.destroy()); ui.charts = {};
     let from, to, label, days, chart1, per = null;
+    let offPace = null; // how far Spent is from Even pace today (over is positive)
     // What counts as spending on the charts: daily spending, payments from a paid reserve, and rent & utilities
     // when the switch is on. The switch adds the same amounts to spending and to the limit, so whether you're
     // over or under never depends on it.
@@ -1638,6 +1639,7 @@
           limS.push(L.r2(lastL));
           paceS.push(L.r2(S0 + P + Math.max(0, lastL - S0 - P) * k / K));
         } else { limS.push(null); paceS.push(null); }
+        if (d === today && lastL !== null) offPace = L.r2(spentS[spentS.length - 1] - paceS[paceS.length - 1]);
       }
       chart1 = {
         type: 'line',
@@ -1672,6 +1674,7 @@
           const P = pd.reduce((t, d) => t + plannedOf(d), 0);
           const k = L.budgetDaysBetween(p0, today, hol), K = Math.max(1, L.budgetDaysBetween(p0, p.end, hol));
           pace = L.r2(P + Math.max(0, lim - P) * k / K);
+          offPace = L.r2(sp - pace);
         }
         return { label: mon.format(L.parse(p.start)) + (p.isCurrent ? ' (now)' : ''), sp: L.r2(sp), lim: L.r2(lim), pace };
       });
@@ -1735,12 +1738,9 @@
       ${per ? calendarHtml(per, days, nav) : payToPayHtml(label)}
       ${ledger.statsFrom > from ? `<div class="small muted" style="text-align:center">Statistics count from ${dLong(ledger.statsFrom)}</div>` : ''}
       <div class="card"><h2>Spending over time</h2><div class="chart-box"><canvas id="c1"></canvas></div>
-        ${ui.statsOffset < 0 ? '' : (() => { // over the even pace (not caught up yet) shows instead of the buffer; otherwise the buffer:
-          // how much you're under the even pace (money the buffer holds is unspent money too, so it's part of it)
-          const over = paceOver();
-          if (over > 0.004) return boxesHtml([['Overspent', `${money(over)}<span class="kv-sub">over even pace</span>`, 'bad']]);
-          const all = bufHaveLive();
-          return boxesHtml([['Buffer now', `${money(all)}<span class="kv-sub">under even pace</span>`, all > 0.004 ? 'orange' : '']]);
+        ${ui.statsOffset < 0 || offPace === null ? '' : (() => { // the distance between Spent and Even pace in the graph today; exactly on it counts as over
+          const under = offPace < -0.004;
+          return boxesHtml([[under ? 'Under even pace' : 'Over even pace', money(Math.abs(offPace)), under ? 'good' : 'bad']]);
         })()}</div>
       ${limHtml}
       <div class="card"><div class="card-head"><h2>Where the money went</h2><button class="btn small-btn" id="indSort">Sort shops</button></div>
