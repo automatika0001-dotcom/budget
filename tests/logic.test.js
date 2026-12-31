@@ -762,6 +762,14 @@ t('vacation mode: chosen weekdays in a range have no budget; without a choice it
   const all = L.todayStatus(led([{ from: '2026-06-01', to: '2026-06-30', days: [0, 1, 2, 3, 4, 5, 6] }]), '2026-06-01'); // a whole month off
   assert.ok(all.holiday); near(all.remainingMonth, 300);
 });
+t('a cost outside daily spending today changes the even pace from this morning, like the graph', () => {
+  const led = (extra) => L.buildLedger({ settings: { payDay: 1, monthlySaving: 0, startDate: '2026-06-01', statsFrom: '2026-06-01' }, adjustments: [], reserves: [], incomes: [{ id: 's', date: '2026-06-01', amount: 300, source: 'X', note: 'Darba alga' }], expenses: [{ id: 'a', date: '2026-06-05', amount: 80, place: 'A' }].concat(extra) }, '2026-06-11', { isFixed: (e) => !!e.notDaily });
+  const y = (l) => L.paceGap(l, '2026-06-11', '2026-06-10');
+  near(y(led([])).gap, -20); // 80 spent, 10 a day for 10 days
+  near(y(led([{ id: 'b', date: '2026-06-11', amount: 30, place: 'B' }])).gap, -20); // daily spending of today doesn't move the morning
+  const g = y(led([{ id: 'b', date: '2026-06-11', amount: 150, place: 'B', notDaily: true }]));
+  near(g.rate, 5); near(g.gap, 30); // 150 left for the month: 5 a day, 80 spent against 50
+});
 console.log('pay range tests passed');
 
 // ---- catch-up mode ----

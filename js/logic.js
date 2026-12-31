@@ -637,15 +637,20 @@
     // it back does the opposite). So Lm stays the month's whole money and S carries what went into the buffer.
     // Giving back only un-counts what this month itself put in: buffer money from earlier months given back is
     // simply money coming into this month (it's in the pool from that day), not spending undone.
-    let own = 0;
-    for (const d of daysInRange(ledger, p0, last, today)) {
+    let own = 0, now = null;
+    const morning = last === addDays(today, -1);
+    for (const d of daysInRange(ledger, p0, morning ? today : last, today)) {
       let held = d.bufIn || 0;
       if (held >= 0) own += held; else { const back = Math.min(-held, own); own -= back; held = -back; }
       const Sb = S, pr = d.paidRes || 0, heldMorning = held - (d.bufEnd || 0);
+      // By this morning, but with the month's money as it is now: a cost outside daily spending, a reserve or
+      // income of today changes the even pace of the whole month right away (as in the graph), not tomorrow.
+      if (d.date > last) { now = Sb - P + heldMorning + Math.max(0, d.pool !== undefined ? d.pool - d.before : 0); break; }
       S += d.spent - (d.buf || 0) + pr + held; P += pr;
       Lm = Sb + pr + heldMorning + Math.max(0, d.pool !== undefined ? d.pool - d.before : 0);
     }
     const k = budgetDaysBetween(p0, last, isHol), K = Math.max(1, budgetDaysBetween(p0, per.end, isHol));
+    if (now !== null) Lm = P + now;
     const pace = P + Math.max(0, Lm - P) * (k / K);
     // rate: the even pace per budget day (the month's money for daily spending after rent, savings and all
     // planned costs, spread evenly over the month's budget days)
@@ -733,6 +738,16 @@
    * away, and the forecast is redone from there. Ends when the debt is 0.
    */
   function catchupPlan(ledger, cfg, today) {
+    if (cfg && cfg.late && ledger.current) { // fell behind today: today keeps its budget (late.limit), paying back starts tomorrow
+      const isHol = ledger.isHoliday || (() => false), take = catchupTake(cfg, isHol), pace = num(cfg.paceDay), d = daysInRange(ledger, today, today, today)[0];
+      if (!d) return null;
+      const limit = d.holiday ? 0 : num(cfg.late.limit === null ? d.allow : cfg.late.limit), missing = r2(cfg.late.missing), avail = d.pool !== undefined ? d.pool - d.before : d.allow;
+      const f = catchupForecast(ledger, take, missing, addDays(today, 1), avail - d.spent, today, pace);
+      return { late: true, steps: [{ date: today, missing, limit }].concat((f && f.steps) || []), byDay: {}, debt: 0, missing, done: false,
+        today: { raw: d.allow, base: pace, take: r2(d.allow - limit), limit, debtBefore: 0, spent: d.spent, holiday: d.holiday, avail },
+        eta: f && f.date, etaDays: f ? f.days : null, after: f ? f.after : null, availAfter: f ? f.availAfter : null, take,
+        nextLimit: (nd, raw) => (nd ? r2(raw - take(nd, raw, missing, isHol(nd), nd <= ledger.current.end ? pace : 0)) : raw) };
+    }
     if (!cfg || !cfg.on || !cfg.start || !(num(cfg.debt) > 0) || !ledger.current) return null;
     const isHol = ledger.isHoliday || (() => false);
     const take = catchupTake(cfg, isHol), pace = num(cfg.paceDay);

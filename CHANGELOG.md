@@ -2,6 +2,10 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.61.2 (2026-12-31)
+- Buffer switches to catch-up right away when you go over the even pace today. Before, it waited until the next morning, so the graph said over while the buffer kept building. Correcting or deleting the payment brings the buffer back with the same goal date.
+- A payment marked Not daily spending (also a reserve, rent or income of today) changes the even pace, the buffer and today's budget the same day, as in the graph.
+
 ## 1.61.1 (2026-12-29)
 - Stats, Spending over time: the box under the graph says Over even pace or Under even pace and by how much, today's spending included. 0,00 counts as over. No more "Buffer now" there.
 

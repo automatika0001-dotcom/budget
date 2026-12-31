@@ -237,13 +237,14 @@
     // Today). On the day the catch-up gets paid off with money left over, the buffer already builds from what's left
     // (see handover); it goes back to catch-up when nothing is left over that day. Then both are how they were.
     if (bf && ledger.current) {
-      const s0 = state.settings, debt = autoDebt();
-      const start = () => { Object.assign(bf, { autoOff: false, on: true, waiting: false, start: today, began: today, target: L.addDays(today, Math.max(1, L.num(bf.days) || 14) - 1), targetFrom: today }); save(); };
+      const s0 = state.settings, debt = behindNow();
+      // (switched off and on again on the same day, e.g. a payment corrected: same goal date as before)
+      const start = () => { if (bf.offDay === today && bf.target >= today && !bf.waiting) Object.assign(bf, { autoOff: false, on: true }); else Object.assign(bf, { autoOff: false, on: true, waiting: false, start: today, began: today, target: L.addDays(today, Math.max(1, L.num(bf.days) || 14) - 1), targetFrom: today }); save(); };
       if (debt > 0.004 && !(L.num(ledger.bufferMorning) > 0.004) && (bf.on || bf.autoOff)) {
         if (bf.on && s0.autoCatchup === false) { s0.autoCatchup = true; s0.catchupAutoOn = true; save(); }
         const h = handover();
         if (h && h.open) { if (!bf.on || bf.waiting) start(); }
-        else if (bf.on) { bf.on = false; bf.autoOff = true; save(); }
+        else if (bf.on) { bf.on = false; bf.autoOff = true; bf.offDay = today; save(); }
       } else if (bf.autoOff && !(debt > 0.004)) start();
       if (s0.catchupAutoOn && !(debt > 0.004)) { s0.autoCatchup = false; s0.catchupAutoOn = false; save(); }
     }
@@ -261,7 +262,7 @@
       if (saveSeq !== seq) { ledger = L.buildLedger(state, today, opts); continue; }
       // Remember the limit this day has. Past days keep it: switching catch-up or the buffer on or off later
       // (or a new minimum) never turns an old day over or under.
-      const lim = cp && cp.today && !cp.today.holiday ? cp.today.limit : null;
+      const lim = cp && cp.today && !cp.today.holiday && !(cp.late && Math.abs(cp.today.take) < 0.005) ? cp.today.limit : null;
       const log = state.dayLimits || (state.dayLimits = {});
       if (log[today] !== lim) { log[today] = lim; save(); }
       break;
@@ -425,6 +426,11 @@
   // Behind by yesterday (the same number as Stats), minus what you chose not to catch up this month.
   const autoGap = () => Math.max(0, L.r2(paceBalance().gap));
   const autoDebt = () => Math.max(0, L.r2(autoGap() - waived()));
+  // Not behind this morning, but over the even pace by now (today's spending, with nothing in the buffer to pay
+  // for it): catch-up takes over straight away, not tomorrow.
+  const lateGap = () => (autoDebt() > 0.004 || waitingPay() || L.num(ledger.bufferMorning) > 0.004 ? 0
+    : Math.max(0, L.r2(L.paceGap(ledger, today, today).gap - L.num(ledger.bufferLeft) + L.carryLeft(ledger, today) - waived())));
+  const behindNow = () => autoDebt() || lateGap();
   // The Catch-up switch (on by default): on = it starts by itself whenever you're over budget; off = never.
   const autoOn = () => state.settings.autoCatchup !== false;
   // Spent from savings while waiting for a late pay (the month before ran on, then the buffer, then savings):
@@ -437,12 +443,18 @@
     if (L.num(ledger.bufferMorning) > 0.004) return null;
     if (!autoOn() && !borrowedWait()) return null;
     const D = autoOn() ? autoDebt() : Math.min(autoDebt(), L.carryLeft(ledger, L.addDays(today, -1)));
-    if (!(D > 0.004)) return null;
+    const late = autoOn() ? lateGap() : 0;
+    if (!(D > 0.004) && !(late > 0.004)) return null;
     const M = minDaily();
     // the even pace per day: this month's money for daily spending (after rent, utilities, savings, reserves and
     // other planned costs) spread evenly over its budget days. Catching up = getting back to it.
     const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || 0; // first day of the month: today's
-    const cp = L.catchupPlan(ledger, { on: true, v: 2, start: today, debt: D, budget: Math.max(M, 0.01), min: M, keepFloor: true, paceDay: rate }, today);
+    const cfg = { on: true, v: 2, start: today, debt: D, budget: Math.max(M, 0.01), min: M, keepFloor: true, paceDay: rate };
+    if (!(D > 0.004)) { // today keeps the budget it had this morning (the buffer's, if it was building)
+      const bf = bufCfg(), b = (bf.on || bf.autoOff) && !bf.waiting && bf.began && bf.began <= today ? bufferPlan(false, null, true) : null;
+      cfg.late = { missing: late, limit: b ? b.today.limit : null };
+    }
+    const cp = L.catchupPlan(ledger, cfg, today);
     if (cp) cp.auto = true;
     return cp;
   }
@@ -451,7 +463,7 @@
   // less left over) the day is a catch-up day again. The budget stays the same either way, from this morning's numbers.
   function handover() {
     const ap = waitingPay() || !autoOn() ? null : autoPlan(), t = ap && ap.today;
-    if (!t || t.holiday) return null;
+    if (!t || t.holiday || ap.late) return null;
     const D = L.num(t.debtBefore), cap = t.limit, M = minDaily();
     if (cap - M <= 0.004 || D + cap - t.base > 0.004) return null; // not paid off today, or nothing over the minimum
     return { D, cap, M, open: cap - t.spent > 0.004 };
@@ -489,9 +501,9 @@
   const refillDays = (bf, need, total) => Math.max(1, Math.ceil((Math.max(1, L.num(bf.days) || 14) * need) / Math.max(need, total) - 1e-9));
   // pay day came and the pay hasn't landed: the month before runs on (see advanceShifts)
   const waitingPay = () => { const c = ledger && ledger.current; return !!(c && c.pay && today >= L.periodFor(c.pay, state.settings.payDay || 1).next); };
-  function bufferPlan(sideEffects, h) { // h: the day catch-up hands over to the buffer
+  function bufferPlan(sideEffects, h, asIfOn) { // h: the day catch-up hands over to the buffer
     let bf = bufCfg();
-    if (!bf.on || bf.waiting || waitingPay()) return null; // nothing to fill it from while waiting for the pay
+    if (!(bf.on || asIfOn) || bf.waiting || waitingPay()) return null; // nothing to fill it from while waiting for the pay
     const total = L.num(bf.total || bf.debt), need = Math.max(L.r2(total - bufHave()), h ? L.r2(total + h.D) : -Infinity);
     if (!h && need <= (bf.full ? 0.05 : 0.004)) { // (full: a few cents of rounding don't start a refill)
       // full: put aside (out of the daily budget) what's missing, after today so today keeps its budget;
@@ -684,7 +696,7 @@
       const total = Math.max(L.num(state.settings.cuTrack.total), L.num(ap.missing));
       // once caught up: the budget from the day after (not the catch-up budget again)
       const next = ap.missing <= 0.004 || !ap.eta || ap.after === null || ap.after === undefined ? null : ['After', `${money(ap.after)}<span class="kv-sub">from ${dShort(L.addDays(ap.eta, 1))}</span>`];
-      cu = barDaysHtml('cu', 'Caught up', L.r2(Math.max(0, total - ap.missing)), total, '', ap.steps, todayGain(ap, total)) +
+      cu = barDaysHtml('cu', 'Caught up', L.r2(Math.max(0, total - ap.missing)), total, '', ap.steps, ap.late ? null : todayGain(ap, total)) +
         boxesHtml([['Budget today', money(t.limit)], next, ['Done at', ap.missing <= 0.004 ? 'Today' : ap.eta ? dShort(ap.eta) : 'never', ap.eta || ap.missing <= 0.004 ? '' : 'bad']]) +
         `<button class="link-btn" id="cuSet">Change budget or days</button>`;
     } else if (ho) {
@@ -780,7 +792,7 @@
       <button class="link-btn" id="brSetup">Change the setup</button>`, (b) => {
       $('#brGo', b).onclick = () => {
         const n = Math.max(1, L.num(bf.days) || 14);
-        const ho = handover(), wait = autoOn() && autoDebt() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004) && !(ho && ho.open); // catching up: built right after
+        const ho = handover(), wait = autoOn() && behindNow() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004) && !(ho && ho.open); // catching up: built right after
         Object.assign(bf, { on: true, full: false, waiting: wait, start: today, began: today, target: L.addDays(today, n - 1) });
         save(); closeSheet(); render(); toast('Building your buffer again');
       };
@@ -794,7 +806,7 @@
     const bf = bufCfg(), isHol = ledger.isHoliday || (() => false);
     // catching up (automatic): the buffer starts right after. Not while a buffer already put aside pays (catch-up waits then).
     // Nor on the day it's paid off with money left over: the buffer starts today.
-    const ho = handover(), cuOn = autoOn() && autoDebt() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004) && !(ho && ho.open);
+    const ho = handover(), cuOn = autoOn() && behindNow() > 0.004 && !(L.num(ledger.bufferMorning) > 0.004) && !(ho && ho.open);
     const cpc = cuOn ? catchPlan() : null;
     const s0 = cuOn && cpc && cpc.eta ? L.addDays(cpc.eta, 1) : today, queued = s0 > today;
     const rate = L.paceGap(ledger, today, L.addDays(today, -1)).rate || L.paceGap(ledger, today, today).rate || L.typicalDaily(ledger);
@@ -1060,7 +1072,7 @@
           const bfc = bufCfg(), since = bfc.builtOn && bfc.targetFrom ? bfc.targetFrom : bfc.began;
           const canBuf = bfc.on && !bfc.waiting && since && since <= d, h = cp && canBuf ? handover() : null;
           if (canBuf && (!cp || (h && h.open))) cp = bufferPlan(false, h);
-          log[d] = cp && cp.today && !cp.done && !cp.today.holiday ? cp.today.limit : null;
+          log[d] = cp && cp.today && !cp.done && !cp.today.holiday && !(cp.late && Math.abs(cp.today.take) < 0.005) ? cp.today.limit : null;
         }
       } catch (e) { console.warn(e); } finally { ledger = keepL; today = keepT; }
       for (const d in log) if (d < L.addDays(today, -800)) delete log[d];
@@ -2029,7 +2041,7 @@
           I.allIndustries(cfg).filter((x) => x.id !== 'other').map((x) => `<option value="${x.id}" ${e.industry === x.id ? 'selected' : ''}>${esc(x.name)}</option>`).join('');
       })()}</select>
         <label class="toggle small" style="margin-top:6px"><span>Every payment from this shop</span><input type="checkbox" id="eIndAll"></label></div>
-      <label class="toggle"><span>Not daily spending<span class="small muted" style="display:block">Comes off your money, never overspend or catch-up</span></span><input type="checkbox" id="eNotDaily" ${e.notDaily ? 'checked' : ''}></label>
+      <label class="toggle"><span>Not daily spending<span class="small muted" style="display:block">Not counted as spent today, but lowers your budget and even pace</span></span><input type="checkbox" id="eNotDaily" ${e.notDaily ? 'checked' : ''}></label>
       ${savAccs().length ? `<div class="field"><label>Transfer to savings</label><select id="eSavAcc"><option value="">No, a payment</option>${savAccs().map((a) => `<option value="${a.id}" ${e.savingsAcc === a.id ? 'selected' : ''}>${esc(a.name)} · ${a.apy}%</option>`).join('')}</select><div class="hint">Your saving moving into that account: not spending, and it earns the account's yield.</div></div>` : ''}
       <div class="actions">${isNew ? '' : '<button class="btn danger" id="eDel">Delete</button>'}<button class="btn primary" id="eSave">Save</button></div>`, (b) => {
       const ks = $('#kindSeg [data-k="i"]', b); if (ks) ks.onclick = () => openIncome(null, date);
