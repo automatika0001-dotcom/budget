@@ -2,6 +2,9 @@
 
 What was added, changed or fixed, newest first. Add a line here with every push.
 
+## 1.61.3 (2027-01-01)
+- Savings interest counted like Citadele pays it: every month is 30 days of a 360-day year and payouts are in whole cents. 1058,76 € put in on 20 Dec earns 0,97 € before tax for December (the real payout), it was 1,02 €.
+
 ## 1.61.2 (2026-12-31)
 - Buffer switches to catch-up right away when you go over the even pace today. Before, it waited until the next morning, so the graph said over while the buffer kept building. Correcting or deleting the payment brings the buffer back with the same goal date.
 - A payment marked Not daily spending (also a reserve, rent or income of today) changes the even pace, the buffer and today's budget the same day, as in the graph.

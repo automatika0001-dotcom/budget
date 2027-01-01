@@ -682,7 +682,8 @@ t('savings accounts: transfers are not spending, they earn their yield (changed 
 t('savings account paid on the month\'s average balance (Citadele): many transfers a month, 30/360, credited at month end after tax', () => {
   const st = { settings: { savingsAccounts: [{ id: 'a', name: 'C', apy: 3, tax: 25.5, yields: [{ date: '2026-01-01', apy: 3 }] }] },
     expenses: [{ id: '1', date: '2026-01-01', amount: 1000, savingsAcc: 'a' }, { id: '2', date: '2026-01-16', amount: 600, savingsAcc: 'a' }, { id: '3', date: '2026-01-31', amount: 310, savingsAcc: 'a' }] };
-  const avg = (15 * 1000 + 15 * 1600 + 1910) / 31, gross = avg * 0.03 / 12;
+  const avg = (15 * 1000 + 15 * 1600) / 30, // the 31st doesn't count (checked against a real payout, see below)
+     gross = avg * 0.03 / 12;
   const jan = L.savingsAccounts(st, '2026-02-01').accounts[0];
   near(jan.gross, gross, 'January on its average balance', 0.01); near(jan.credited, gross * 0.745, 'credited after tax', 0.01);
   const feb = L.savingsAccounts(st, '2026-03-01').accounts[0];
@@ -769,6 +770,14 @@ t('a cost outside daily spending today changes the even pace from this morning, 
   near(y(led([{ id: 'b', date: '2026-06-11', amount: 30, place: 'B' }])).gap, -20); // daily spending of today doesn't move the morning
   const g = y(led([{ id: 'b', date: '2026-06-11', amount: 150, place: 'B', notDaily: true }]));
   near(g.rate, 5); near(g.gap, 30); // 150 left for the month: 5 a day, 80 spent against 50
+});
+t('savings interest like Citadele: 30-day months, whole cents (a real payout: 0,97 for 1058,76 put in on 20 Dec)', () => {
+  const st = (date, amount) => ({ settings: { savingsAccounts: [{ id: 'a', name: 'C', apy: 3, yields: [{ date: '2026-01-01', apy: 3 }] }] }, expenses: [{ id: 'x', date, amount, savingsAcc: 'a' }] });
+  const a = (s, d) => L.savingsAccounts(s, d).accounts[0];
+  const dec = a(st('2026-12-20', 1058.76), '2027-01-01');
+  near(dec.gross, 0.97); near(dec.taxOwed, 0.25); near(dec.interest, 0.72); near(dec.balance, 1059.48);
+  near(a(st('2026-02-01', 12000), '2026-03-01').gross, 30); // February is a whole month too
+  near(a(st('2026-01-01', 12000), '2026-02-01').gross, 30); // and so is a month of 31 days
 });
 console.log('pay range tests passed');
 

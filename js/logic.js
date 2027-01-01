@@ -893,13 +893,18 @@
           if (d >= today) break;
           if (rule === 'daily') { const g = bal * (Math.pow(1 + apyOn(d) / 100, 1 / 365) - 1); bal += g; int += g; continue; }
           const dt = parse(d), dim = daysInMonth(dt.getUTCFullYear(), dt.getUTCMonth());
-          accrued += (bal * apyOn(d) / 100 / 12) / dim; // this day's share of the month's average
-          if (dt.getUTCDate() === dim) { const net = accrued * (1 - tax / 100); bal += net; credited += net; int += accrued; accrued = 0; }
+          // every month counts as 30 days of a 360-day year: the 31st earns nothing, the last day of February makes up the rest
+          const n = dt.getUTCDate(), w = n === 31 ? 0 : n === dim && dim < 30 ? 31 - dim : 1;
+          accrued += (bal * apyOn(d) / 100 / 360) * w;
+          if (n === dim) { // paid out in whole cents, the tax too
+            const g = r2(accrued), net = r2(g - r2(g * tax / 100));
+            bal += net; credited += net; int += g; accrued = 0;
+          }
         }
         if (rule !== 'daily') int += accrued; // this month so far, not credited yet
       }
       // tax taken when the interest is paid out (Latvia: 25.5% on interest): only what's left counts
-      const net = int * (1 - tax / 100);
+      const net = rule === 'daily' ? int * (1 - tax / 100) : credited + accrued * (1 - tax / 100);
       out.push({ id: a.id, name: a.name, rule, apy: apyOn(today), tax, deposited: r2(dep), gross: r2(int), taxOwed: r2(int - net), interest: r2(net), credited: r2(credited), balance: r2(dep + net) });
       interest += net; balance += dep + net;
     }
